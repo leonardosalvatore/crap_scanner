@@ -19,10 +19,10 @@
 //        double-tap = pause recording; double-tap again = resume (the cloud is kept).
 //        circular-arrow button (leftmost) = clear the cloud, zero the position, heading = current
 //        LiDAR direction, reset the view.
-//        x-double-dot button (left of crossed arrows) = position tracking: the accelerometer is
-//        double-integrated so the sensor origin moves through the world. Move slowly and pause
-//        briefly between moves: velocity is zeroed whenever the board is still, which is what
-//        keeps the drift bounded.
+//        DIST/SURF/REFL button = point colour: distance from the LiDAR, surface orientation
+//        (normal estimated at capture from neighbouring rays), or reflectivity (signal strength).
+// Serial 't' = position tracking (experimental): the accelerometer is double-integrated so the
+//        sensor origin moves through the world; velocity is zeroed whenever the board is still.
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -215,7 +215,13 @@ struct StillWin {
 } stillWin;
 
 // ------------------------------------------------------------------ shared data (sensor task -> UI)
-int16_t (*pts)[3] = nullptr;          // world mm
+struct Pt {
+  int16_t x, y, z;  // world mm
+  uint8_t nrm;      // surface normal, octahedral-encoded (4+4 bits), facing the sensor
+  uint8_t refl;     // reflectivity: 16 * log2(signal strength + 1)
+};
+Pt *pts = nullptr;
+volatile uint8_t reflLo = 255, reflHi = 0;  // range of refl in the cloud (reflectivity colour scale)
 volatile uint32_t nPts = 0;           // total written; index = n % MAXPTS
 volatile int16_t bbMin[3], bbMax[3];  // cloud bounding box (includes origin)
 V3 livePt[NCH];                       // latest point per channel (world mm)
@@ -236,7 +242,7 @@ volatile bool resetReq = false;  // reset button: clear cloud, zero position, he
 volatile bool recording = true;  // false = paused: live rays still shown, nothing added to the cloud
 volatile uint32_t calMsgUntil = 0;
 volatile bool notFlat = false;
-volatile bool trackPos = false;      // accelerometer position tracking on/off (UI button)
+volatile bool trackPos = false;      // accelerometer position tracking on/off (serial 't')
 V3 sensorPos = {0, 0, 0};            // world mm, IMU / board centre (only moves while trackPos)
 V3 lidarPos = {0, 0, 0};             // world mm, LiDAR origin = sensorPos + rotated lever arm
 V3 sensorVel = {0, 0, 0};            // mm/s
@@ -250,10 +256,73 @@ static void clearCloud() {
   sensorPos = sensorVel = v3(0, 0, 0);
   for (int i = 0; i < 3; i++) { bbMin[i] = 0; bbMax[i] = 0; }
   for (int i = 0; i < NCH; i++) liveValid[i] = false;
+  reflLo = 255; reflHi = 0;
+}
+
+// Unit normal <-> 1 byte, octahedral mapping with 4 bits per coordinate (~10 deg resolution)
+static uint8_t encNormal(V3 n) {
+  float s = fabsf(n.x) + fabsf(n.y) + fabsf(n.z);
+  float u = n.x / s, v = n.y / s;
+  if (n.z < 0) {
+    float fu = (1 - fabsf(v)) * (u >= 0 ? 1 : -1), fv = (1 - fabsf(u)) * (v >= 0 ? 1 : -1);
+    u = fu; v = fv;
+  }
+  int iu = constrain((int)lroundf((u + 1) * 7.5f), 0, 15), iv = constrain((int)lroundf((v + 1) * 7.5f), 0, 15);
+  return iu | (iv << 4);
+}
+static V3 decNormal(uint8_t c) {
+  float u = (c & 15) / 7.5f - 1, v = (c >> 4) / 7.5f - 1;
+  V3 n = v3(u, v, 1 - fabsf(u) - fabsf(v));
+  if (n.z < 0) {
+    float ou = n.x;
+    n.x = (1 - fabsf(n.y)) * (ou >= 0 ? 1 : -1);
+    n.y = (1 - fabsf(ou)) * (n.y >= 0 ? 1 : -1);
+  }
+  return norm(n);
 }
 
 // ------------------------------------------------------------------ sensor task (core 0): LiDAR, IMU, touch, button
 static V3 lastAdded[NCH];
+static V3 sweepRef[NCH];        // last point used as the far end of the sweep tangent, per channel
+static V3 sweepDir[NCH];        // latest sweep tangent direction, per channel
+static uint32_t sweepAt[NCH];   // when sweepDir was measured (ms)
+
+// Same surface if the range doesn't jump by more than this between neighbouring samples
+static bool sameSurface(V3 a, V3 b, float d) { return len(add(a, mul(b, -1))) < max(60.0f, d * 0.12f); }
+
+// Surface normal from two tangents: along the fan (neighbouring channel in this scan) and along the
+// sweep (same channel, earlier scan). Without a usable sweep tangent, assume the surface is tilted
+// only along the fan and otherwise faces the sensor.
+static V3 estimateNormal(uint8_t ch, V3 p, V3 ray, float d) {
+  V3 tFan = {0, 0, 0};
+  int nb = ch > 0 ? ch - 1 : 1;  // ch0: channel 1 of the previous scan
+  if (liveValid[nb] && sameSurface(p, livePt[nb], d)) tFan = norm(add(p, mul(livePt[nb], -1)));
+
+  V3 tSweep = {0, 0, 0};
+  float moved = len(add(p, mul(sweepRef[ch], -1)));
+  if (moved >= 30.0f && moved < max(150.0f, d * 0.15f)) {
+    sweepDir[ch] = norm(add(p, mul(sweepRef[ch], -1)));
+    sweepAt[ch] = millis();
+    sweepRef[ch] = p;
+  } else if (moved >= max(150.0f, d * 0.15f)) {
+    sweepRef[ch] = p;  // jumped to another surface: start over
+    sweepAt[ch] = 0;
+  }
+  if (sweepAt[ch] && millis() - sweepAt[ch] < 400) tSweep = sweepDir[ch];
+
+  V3 back = mul(ray, -1);  // from the point towards the sensor
+  V3 n;
+  if (len(tFan) > 0.5f && len(tSweep) > 0.5f && fabsf(dot(tFan, tSweep)) < 0.9f) {
+    n = norm(cross(tFan, tSweep));
+  } else if (len(tFan) > 0.5f) {
+    n = norm(add(back, mul(tFan, -dot(back, tFan))));
+  } else if (len(tSweep) > 0.5f) {
+    n = norm(add(back, mul(tSweep, -dot(back, tSweep))));
+  } else {
+    n = back;
+  }
+  return dot(n, back) < 0 ? mul(n, -1) : n;
+}
 
 static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   rawDist[ch] = d;
@@ -261,7 +330,9 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   if (d == 0xFFFF || d < MIN_DIST_MM) { liveValid[ch] = false; return; }
   float e = (-20.0f + ch * 40.0f / 19.0f) * DEG_TO_RAD;
   V3 dirB = add(mul(axisFwd, cosf(e)), mul(fanAxis, sinf(e)));
-  V3 p = add(lidarPos, mul(rotBW(dirB), (float)d));
+  V3 ray = rotBW(dirB);
+  V3 p = add(lidarPos, mul(ray, (float)d));
+  V3 n = estimateNormal(ch, p, ray, d);
   livePt[ch] = p;
   liveValid[ch] = true;
   if (!recording) return;
@@ -271,9 +342,14 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   lastAdded[ch] = p;
   int16_t c[3] = {(int16_t)constrain(p.x, -32000.f, 32000.f), (int16_t)constrain(p.y, -32000.f, 32000.f),
                   (int16_t)constrain(p.z, -32000.f, 32000.f)};
-  uint32_t i = nPts % MAXPTS;
-  pts[i][0] = c[0]; pts[i][1] = c[1]; pts[i][2] = c[2];
+  uint8_t refl = (uint8_t)min(255.0f, 16.0f * log2f((float)peak + 1));
+  Pt &q = pts[nPts % MAXPTS];
+  q.x = c[0]; q.y = c[1]; q.z = c[2];
+  q.nrm = encNormal(n);
+  q.refl = refl;
   for (int k = 0; k < 3; k++) { if (c[k] < bbMin[k]) bbMin[k] = c[k]; if (c[k] > bbMax[k]) bbMax[k] = c[k]; }
+  if (refl < reflLo) reflLo = refl;
+  if (refl > reflHi) reflHi = refl;
   nPts = nPts + 1;
 }
 
@@ -491,19 +567,19 @@ static void sensorTask(void *) {
 enum DragMode { DM_ROTATE, DM_MOVE, DM_ZOOM };
 DragMode dragMode = DM_ROTATE;  // cycled by the on-screen button
 // top bar: four equal buttons spread across the width, left to right:
-// clear + reset, position tracking, sensor view, drag mode
+// clear + reset, colour mode, sensor view, drag mode
 const int BTN_MARGIN = 4, BTN_GAP = 6, BTN_H = 43, BTN_Y = 3;
 const int BTN_W = (368 - 2 * BTN_MARGIN - 3 * BTN_GAP) / 4;
-const int RBTN_X = BTN_MARGIN, ABTN_X = RBTN_X + BTN_W + BTN_GAP, FBTN_X = ABTN_X + BTN_W + BTN_GAP,
+const int RBTN_X = BTN_MARGIN, CBTN_X = RBTN_X + BTN_W + BTN_GAP, FBTN_X = CBTN_X + BTN_W + BTN_GAP,
           BTN_X = FBTN_X + BTN_W + BTN_GAP;
-const int RBTN_W = BTN_W, ABTN_W = BTN_W;
+const int RBTN_W = BTN_W;
 // hit test: the button plus half the gap on each side, and a little below the bar
 static bool inBtnAt(int bx, float x, float y) {
   return x >= bx - BTN_GAP / 2 && x < bx + BTN_W + BTN_GAP / 2 && y <= BTN_Y + BTN_H + 8;
 }
 static bool inBtn(float x, float y) { return inBtnAt(BTN_X, x, y) || (x >= BTN_X && y <= BTN_Y + BTN_H + 8); }
 static bool inFollowBtn(float x, float y) { return inBtnAt(FBTN_X, x, y); }
-static bool inAccelBtn(float x, float y) { return inBtnAt(ABTN_X, x, y); }
+static bool inColorBtn(float x, float y) { return inBtnAt(CBTN_X, x, y); }
 static bool inResetBtn(float x, float y) { return inBtnAt(RBTN_X, x, y) || (x < RBTN_X && y <= BTN_Y + BTN_H + 8); }
 uint32_t resetFlashUntil = 0;
 bool followSensor = false;    // camera rides on the sensor, looking along the beam (perspective)
@@ -533,6 +609,20 @@ static uint16_t hsv565(float h, float s, float v) {
 }
 
 static float distHue(float t) { return min(t, 1.0f) * 270.0f; }  // 0 = red (near) .. 270 = violet (far)
+
+// Colour modes (cycled by the colour button): distance from the LiDAR, surface orientation, reflectivity
+enum ColorMode { CM_DIST, CM_SURF, CM_REFL };
+ColorMode colorMode = CM_DIST;
+// Surface orientation: floors (facing up) white, ceilings (facing down) grey, walls coloured by the
+// compass direction they face, slanted surfaces in between.
+uint16_t nlut[256];
+static uint16_t surfColor(V3 n) {
+  float horiz = sqrtf(n.x * n.x + n.y * n.y);
+  float hue = atan2f(n.y, n.x) * RAD_TO_DEG;
+  if (hue < 0) hue += 360;
+  float val = n.z < 0 ? 1.0f + 0.5f * n.z : 1.0f;
+  return hsv565(hue, constrain((horiz - 0.15f) * 1.5f, 0.0f, 1.0f), val);  // ~10 deg of encoding error -> still white
+}
 
 static void centerText(const char *s, int y, int size, uint16_t col) {
   gfx->setTextSize(size);
@@ -605,9 +695,22 @@ static void renderCloud() {
   // perspective (sensor view): camera at the sensor origin, focal length in px
   const float fp = (W * 0.5f) / tanf(FOLLOW_HFOV_DEG * 0.5f * DEG_TO_RAD) * followZoom;
 
+  // reflectivity: stretch the cloud's observed range over the grey ramp
+  uint16_t rlut[256];
+  if (colorMode == CM_REFL) {
+    int lo = reflLo, hi = max<int>(reflHi, lo + 1);
+    for (int i = 0; i < 256; i++) {
+      float t = constrain((float)(i - lo) / (hi - lo), 0.0f, 1.0f);
+      uint8_t g = 50 + (uint8_t)(t * 205);
+      rlut[i] = RGB565(g, g, g);
+    }
+  }
+  const ColorMode cm = colorMode;
+
   uint32_t n = nPts, cnt = min<uint32_t>(n, MAXPTS);
   for (uint32_t i = 0; i < cnt; i++) {
-    float x = pts[i][0], y = pts[i][1], z = pts[i][2];
+    const Pt &q = pts[i];
+    float x = q.x, y = q.y, z = q.z;
     float dx = x - sp.x, dy = y - sp.y, dz = z - sp.z;
     int sx, sy;
     if (followSensor) {
@@ -622,8 +725,13 @@ static void renderCloud() {
       sy = (int)(u0 - (ux * x + uy * y + uz * z));
     }
     if (sx < 0 || sx >= W - 1 || sy < TOP || sy >= H - BOT - 1) continue;
-    int li = (int)((dx * dx + dy * dy + dz * dz) * d2k);
-    uint16_t col = dlut[li < DLUT_N ? li : DLUT_N - 1];
+    uint16_t col;
+    if (cm == CM_SURF) col = nlut[q.nrm];
+    else if (cm == CM_REFL) col = rlut[q.refl];
+    else {
+      int li = (int)((dx * dx + dy * dy + dz * dz) * d2k);
+      col = dlut[li < DLUT_N ? li : DLUT_N - 1];
+    }
     uint16_t *p = fb + sy * W + sx;
     p[0] = col; p[1] = col; p[W] = col; p[W + 1] = col;
   }
@@ -668,18 +776,30 @@ static void renderCloud() {
   for (int k = 0; k < 3; k++)
     gfx->drawLine(gx0, gy0, gx0 + (int)(dot(ax[k], r) * 20), gy0 - (int)(dot(ax[k], u) * 20), ac[k]);
 
-  // colour legend: distance from the LiDAR
+  // colour legend for the current mode
   char line[64];
   {
     const int lx = 62, lw = 96, ly = H - BOT - 10;
-    for (int i = 0; i < lw; i++) gfx->drawFastVLine(lx + i, ly, 5, dlut[(int)((float)i * i / ((lw - 1) * (lw - 1)) * (DLUT_N - 1))]);
+    auto label = [&](int x, const char *s) { gfx->setCursor(x, ly - 11); gfx->print(s); };
     gfx->setTextSize(1);
     gfx->setTextColor(WHITE);
-    gfx->setCursor(lx, ly - 11);
-    gfx->print("0");
-    snprintf(line, sizeof(line), "%.0f m", COLOR_RANGE_MM / 1000);
-    gfx->setCursor(lx + lw - (int)strlen(line) * 6, ly - 11);
-    gfx->print(line);
+    if (cm == CM_DIST) {
+      for (int i = 0; i < lw; i++) gfx->drawFastVLine(lx + i, ly, 5, dlut[(int)((float)i * i / ((lw - 1) * (lw - 1)) * (DLUT_N - 1))]);
+      label(lx, "0");
+      snprintf(line, sizeof(line), "%.0f m", COLOR_RANGE_MM / 1000);
+      label(lx + lw - (int)strlen(line) * 6, line);
+    } else if (cm == CM_SURF) {
+      gfx->fillRect(lx, ly, 14, 5, surfColor(v3(0, 0, 1)));
+      gfx->fillRect(lx + 18, ly, 14, 5, surfColor(v3(0, 0, -1)));
+      for (int i = 0; i < 60; i++) gfx->drawFastVLine(lx + 36 + i, ly, 5, hsv565(i * 6.0f, 1.0f, 1.0f));
+      label(lx + 1, "up");
+      label(lx + 19, "dn");
+      label(lx + 51, "walls");
+    } else {
+      for (int i = 0; i < lw; i++) { uint8_t g = 50 + i * 205 / (lw - 1); gfx->drawFastVLine(lx + i, ly, 5, RGB565(g, g, g)); }
+      label(lx, "low");
+      label(lx + lw - 24, "high");
+    }
   }
 
   gfx->fillRect(0, 0, W, TOP, BLACK);
@@ -731,18 +851,16 @@ static void renderCloud() {
     gfx->fillTriangle(mx, my + a, mx - t, my + a - t - 1, mx + t, my + a - t - 1, fc);
   }
 
-  // position-tracking button: x with two dots (second time derivative)
+  // colour-mode button
   {
-    uint16_t ac = trackPos ? RGB565(255, 90, 220) : RGB565(120, 120, 130);
-    gfx->fillRoundRect(ABTN_X, BTN_Y, ABTN_W, BTN_H, 8, trackPos ? RGB565(55, 10, 45) : RGB565(25, 25, 32));
-    gfx->drawRoundRect(ABTN_X, BTN_Y, ABTN_W, BTN_H, 8, ac);
-    const int mx = ABTN_X + ABTN_W / 2;
-    gfx->setTextSize(3);
-    gfx->setTextColor(ac);
-    gfx->setCursor(mx - 8, BTN_Y + 17);
-    gfx->print("x");
-    gfx->fillCircle(mx - 5, BTN_Y + 11, 2, ac);
-    gfx->fillCircle(mx + 5, BTN_Y + 11, 2, ac);
+    const char *cl = cm == CM_SURF ? "SURF" : cm == CM_REFL ? "REFL" : "DIST";
+    uint16_t cc = cm == CM_SURF ? RGB565(60, 220, 255) : cm == CM_REFL ? RGB565(230, 230, 230) : RGB565(255, 150, 40);
+    gfx->fillRoundRect(CBTN_X, BTN_Y, BTN_W, BTN_H, 8, RGB565(25, 25, 32));
+    gfx->drawRoundRect(CBTN_X, BTN_Y, BTN_W, BTN_H, 8, cc);
+    gfx->setTextSize(2);
+    gfx->setTextColor(cc);
+    gfx->setCursor(CBTN_X + (BTN_W - 48) / 2, BTN_Y + (BTN_H - 14) / 2);
+    gfx->print(cl);
   }
 
   // clear + reset button: circular arrow
@@ -785,7 +903,8 @@ void setup() {
   Serial1.begin(921600, SERIAL_8N1, LIDAR_RX, LIDAR_TX);
   gpio_pullup_en((gpio_num_t)LIDAR_RX);
 
-  pts = (int16_t(*)[3])ps_malloc(MAXPTS * sizeof(int16_t) * 3);
+  pts = (Pt *)ps_malloc(MAXPTS * sizeof(Pt));
+  for (int i = 0; i < 256; i++) nlut[i] = surfColor(decNormal(i));
   for (int i = 0; i < DLUT_N; i++) dlut[i] = hsv565(distHue(sqrtf((float)i / (DLUT_N - 1))), 0.9f, 1.0f);
 
   Wire.begin(IIC_SDA, IIC_SCL);
@@ -848,7 +967,7 @@ static void panBy(float dxPx, float dyPx) {
 }
 
 static void handleGestures() {
-  static bool prevDown = false, onBtn = false, onFollowBtn = false, onAccelBtn = false, onResetBtn = false, moved = false;
+  static bool prevDown = false, onBtn = false, onFollowBtn = false, onColorBtn = false, onResetBtn = false, moved = false;
   static float lastX, lastY, startX, startY;
   static uint32_t downAt = 0, lastTapAt = 0;
 
@@ -859,10 +978,10 @@ static void handleGestures() {
     downAt = millis(); startX = lastX = x; startY = lastY = y; moved = false;
     onBtn = inBtn(x, y);
     onFollowBtn = inFollowBtn(x, y);
-    onAccelBtn = inAccelBtn(x, y);
+    onColorBtn = inColorBtn(x, y);
     onResetBtn = inResetBtn(x, y);
   }
-  if (down && prevDown && !onBtn && !onFollowBtn && !onAccelBtn && !onResetBtn) {
+  if (down && prevDown && !onBtn && !onFollowBtn && !onColorBtn && !onResetBtn) {
     float dx = x - lastX, dy = y - lastY;
     if (hypotf(x - startX, y - startY) > 8) moved = true;
     if (followSensor) {  // the IMU drives the camera: only zoom (focal length) is manual
@@ -881,8 +1000,8 @@ static void handleGestures() {
       dragMode = (DragMode)((dragMode + 1) % 3);
     } else if (onFollowBtn) {
       followSensor = !followSensor;
-    } else if (onAccelBtn) {
-      trackPos = !trackPos;
+    } else if (onColorBtn) {
+      colorMode = (ColorMode)((colorMode + 1) % 3);
     } else if (onResetBtn) {
       resetReq = true;  // handled by the sensor task (calibration untouched)
       camAz = CAM_AZ0; camEl = CAM_EL0; userPan = v3(0, 0, 0); userZoom = 1.0f; followZoom = 1.0f;
@@ -906,6 +1025,7 @@ static void handleSerial() {
     else if (c == 'z') zeroPosReq = true;
     else if (c == 'l') imuLog = !imuLog;
     else if (c == 'c') clearReq = true;
+    else if (c == 'm') colorMode = (ColorMode)((colorMode + 1) % 3);
     else continue;
     Serial.printf("CMD %c track=%d log=%d\n", c, (int)trackPos, (int)imuLog);
   }

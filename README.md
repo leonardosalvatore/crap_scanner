@@ -184,15 +184,23 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 
 **What you see**
 
-- **Point colour** shows distance from the LiDAR's current position as a full rainbow over the
-  first metre: red right at the sensor, then orange, yellow, green and blue, and violet at 1 m
-  and beyond. The legend at the bottom shows the scale, and `COLOR_RANGE_MM` changes it.
-  Because it's measured from where the LiDAR is now, colours update as you move.
+- **Point colour** has three modes, switched with the colour button. The legend at the bottom
+  always shows the current scale.
+  - **DIST:** distance from the LiDAR's current position, as a full rainbow over the first
+    metre: red right at the sensor, then orange, yellow, green and blue, and violet at 1 m and
+    beyond. `COLOR_RANGE_MM` changes the range. Colours update as you move.
+  - **SURF:** which way each surface faces. Floors and tabletops are white, ceilings grey, and
+    walls take a colour from the compass direction they face, so each wall of a room gets its
+    own colour and furniture stands out from the walls behind it. Sweep the device across
+    surfaces for the best result (see "How the code works").
+  - **REFL:** reflectivity, from the sensor's signal strength, as a grey ramp stretched over the
+    range seen in the current cloud. Bright, light materials show white, while dark, absorbent
+    or angled surfaces show dark grey.
 - **White squares** are the latest reading from each channel.
 - The **white dot and yellow line** show the LiDAR's position and direction.
-- The **top bar** holds four buttons, left to right: clear and reset, position tracking, sensor
-  view, and drag mode. The point count, yaw, pitch and scan rate are on the serial monitor
-  (every 2 seconds). After 100,000 points the oldest are overwritten.
+- The **top bar** holds four buttons, left to right: clear and reset, colour mode, sensor view,
+  and drag mode. The point count, yaw, pitch and scan rate are on the serial monitor (every
+  2 seconds). After 100,000 points the oldest are overwritten.
 
 **Controls**
 
@@ -201,14 +209,16 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 | Drag | Rotate, move or zoom the view, depending on the mode |
 | **R / M / Z** button (rightmost) | Cycle the drag mode |
 | **Crossed arrows** button | Sensor view: the camera sits on the LiDAR and follows the IMU. Only zoom (field of view) stays manual |
-| **ẍ** button (x with two dots) | Position tracking on/off (see below) |
+| **DIST / SURF / REFL** button | Cycle the colour mode. The stored cloud is recoloured instantly |
 | **Circular arrow** button (leftmost) | Clear and reset: wipes the cloud, sets the current position as the origin and the current LiDAR direction as the heading, and resets the view. Calibration is kept |
 | Double-tap | Pause recording. Double-tap again to resume. The cloud is kept |
 | BOOT short / 2 s hold | Recalibrate / start from scratch (step 7) |
 
-**Position tracking (ẍ button)**
+**Position tracking (experimental, serial `t`)**
 
-Without it, the scanner only knows its orientation, so you must rotate in place. With it, the
+Position tracking has no on-screen button while it's still being tuned. Turn it on with the
+serial command `t` (step 9). Without it, the scanner only knows its orientation, so you must
+rotate in place. With it, the
 accelerometer is integrated twice so the sensor's position moves through the 3D world, and you
 can shift the device to scan around things. The bottom bar shows `still` or `MOVING` and the
 position in metres.
@@ -232,9 +242,10 @@ while moving.
 
 | Key | Action |
 |---|---|
-| `t` | Position tracking on/off (same as the ẍ button) |
+| `t` | Position tracking on/off |
 | `z` | Zero the position without clearing the cloud |
 | `c` | Clear the cloud |
+| `m` | Cycle the colour mode (same as the colour button) |
 | `l` | Per-sample tracking log on/off |
 
 With the log on, the board prints about 220 lines per second:
@@ -284,12 +295,26 @@ G <gravity x y z in g> fw <LiDAR direction x y z>          (once per second)
     correct the position at each stop.
   - **Points:** each LiDAR frame gives a channel and a distance. The channel sets the ray's angle
     in the fan (−20° to +20°). The ray is rotated into the world frame and added to the LiDAR
-    position. Points are stored in a 100,000-entry ring buffer in PSRAM as 16-bit millimetres,
-    and near-duplicates are skipped while the device is still.
+    position. Near-duplicates are skipped while the device is still.
+  - **Per-point attributes**, computed once at capture: each point is 8 bytes in a
+    100,000-entry ring buffer in PSRAM. That's x, y and z as 16-bit millimetres, plus two bytes:
+    - **Surface normal:** the cross product of two directions along the surface. One runs to the
+      neighbouring channel in the same scan, along the fan. The other runs to the same channel
+      in an earlier scan, along your sweep, once it has moved 3 cm or more. Neighbours that jump
+      in range count as a different surface and are ignored. With only one direction available,
+      for example while holding still, the surface is assumed to face the sensor across the
+      other direction. The normal is flipped to face the sensor and compressed into one byte
+      (octahedral encoding, 4 bits per coordinate, about 6° average error).
+    - **Reflectivity:** `16 × log2(signal strength + 1)`.
 - **Render loop (core 1)** handles touch gestures and serial commands, projects every point (an
-  orthographic orbit camera, or a perspective camera on the LiDAR), colours it by distance using
-  a lookup table indexed by squared distance so the loop needs no square root, and pushes the
-  frame to the AMOLED.
+  orthographic orbit camera, or a perspective camera on the LiDAR), and colours it with a lookup
+  table per mode:
+  - distance uses a table indexed by squared distance, so no square root;
+  - surface orientation uses a 256-entry table indexed directly by the normal byte;
+  - reflectivity uses a 256-entry grey ramp rebuilt each frame for the cloud's range.
+
+  Switching modes costs nothing because every point carries all its attributes. Finally the frame
+  is pushed to the AMOLED.
 
 Heading (yaw) can't be corrected from gravity, and the board has no magnetometer, so it drifts
 slowly. Gyro bias is refined every time the board is still for a full second, which keeps that
