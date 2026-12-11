@@ -1,66 +1,316 @@
-# crap_scanner: handheld LiDAR point-cloud scanner
+# crap_scanner: a handheld LiDAR point-cloud scanner
 
-A handheld 3D scanner built from the Waveshare **ESP32-S3-Touch-AMOLED-1.8** board and a
-**Benewake NOVA 20** solid-state line LiDAR (20 channels spread across a 40° fan). The ESP32 reads
-the sensor over UART, shows a live distance fan on the AMOLED screen, and, with the onboard
-QMI8658 IMU, builds a 3D point cloud as you sweep the device around.
+Build a handheld 3D scanner from a Waveshare **ESP32-S3-Touch-AMOLED-1.8** board and a
+**Benewake NOVA 20** solid-state line LiDAR. The ESP32 reads the 20 LiDAR channels over UART,
+uses the board's IMU to work out where each ray is pointing (and, optionally, where the device
+has moved), and draws a live 3D point cloud on the AMOLED screen.
 
 **Online demos:** https://www.youtube.com/watch?v=nCVPLip8-nk
 
-## Hardware
+This README is a step-by-step tutorial: wire it, install the tools, test each part on its own,
+configure, flash, calibrate, scan, and tune.
 
-| Part | Role |
+---
+
+## 1. What you need
+
+**Hardware**
+
+| Part | Notes |
 |---|---|
-| Waveshare ESP32-S3-Touch-AMOLED-1.8 | ESP32-S3, 16 MB flash, OPI PSRAM, 368×448 SH8601 QSPI AMOLED, FT3168 touch, QMI8658 IMU, AXP2101 PMU, PCF85063 RTC, ES8311 codec, SD slot |
-| Benewake NOVA 20 | 20-channel line LiDAR, 3.3 V UART at 921600 baud, 5 V supply |
+| Waveshare ESP32-S3-Touch-AMOLED-1.8 | ESP32-S3, 16 MB flash, 8 MB OPI PSRAM, 368×448 AMOLED, FT3168 touch, QMI8658 IMU |
+| Benewake NOVA 20 | 20 channels over a 40° fan, 3.3 V UART at 921600 baud, 5 V supply |
+| USB-C cable | Power, flashing and serial log |
+| 4 jumper wires | Sensor to board |
+| A ruler | Only for testing position tracking (step 9) |
 
-Wiring: NOVA20 VCC to VBUS (5 V), GND to GND, sensor TX to **IO17**, sensor RX to **IO18**.
-Leave TOF_EN unconnected.
+**Software**
 
-## Repository layout
+- [`arduino-cli`](https://arduino.github.io/arduino-cli/) (tested with 1.6.0). The Arduino IDE
+  works too if you set the same board options.
+- [ESP32 Arduino core](https://github.com/espressif/arduino-esp32) **3.x** (tested with 3.2.0).
+- Python 3 is optional, for logging and analysing serial data.
+
+---
+
+## 2. Wire the sensor
+
+| NOVA 20 | Board |
+|---|---|
+| VCC | VBUS (5 V) |
+| GND | GND |
+| TX (green) | **IO17** (ESP32 RX) |
+| RX (white) | **IO18** (ESP32 TX) |
+| TOF_EN | leave unconnected |
+
+Mount the sensor on the board's **top edge** (the short edge the IMU's +X axis points out of),
+looking away from you when you hold the board screen-up. Write down roughly where the sensor's
+optical centre sits relative to the middle of the board: forward, below and left/right. You
+need those numbers in step 5.
+
+---
+
+## 3. Install the tools and get the code
+
+```bash
+# ESP32 core
+arduino-cli core update-index \
+  --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core install esp32:esp32 \
+  --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+# this repo
+git clone https://github.com/leonardosalvatore/crap_scanner
+cd crap_scanner
+```
+
+The repository layout is:
 
 ```
-sketches/     Arduino sketches (one folder per sketch)
-libraries/    Libraries the sketches depend on (vendored, see below)
+sketches/     one folder per Arduino sketch
+libraries/    the libraries the sketches need (vendored, nothing else to install)
 ```
 
-## Sketches (Arduino, ESP32 core 3.x)
-
-| Folder | Purpose |
-|---|---|
-| `sketches/nova20_diag/` | Baud-rate scan and hex dump, for checking that the sensor talks at all |
-| `sketches/nova20_test/` | Parses NOVA20 9-byte frames and prints distance, signal strength and temperature per channel over USB serial, plus link statistics |
-| `sketches/imu_probe/` | Prints QMI8658 accelerometer and gyroscope readings |
-| `sketches/nova20_fan/` | Live 2D distance fan on the AMOLED (landscape, auto range 0.25–20 m) |
-| `sketches/nova20_cloud/` | 3D point cloud: each LiDAR ray is placed in space using IMU orientation (Mahony 6-DOF filter) |
-
-### nova20_cloud controls
-
-- **BOOT button, short press** (board flat and still): calibrate gyro bias and up axis, zero
-  heading, clear the cloud.
-- **BOOT button, hold 2 s**: forget all calibration (including NVS) and redo it. On first run the
-  screen asks you to point the LiDAR at the ceiling once, then lay the board flat again.
-- **Drag**: rotate, move or zoom the view (cycle the mode with the top-right button).
-- **Crossed-arrows button**: sensor view, where the IMU steers a camera sitting on the LiDAR.
-- **Double-tap**: pause recording; double-tap again to clear the cloud and start over.
-
-The point cloud handles rotation only: there is no position tracking, so stay in one spot while
-sweeping. Heading drifts slowly because the board has no magnetometer.
-
-## Building
-
-Built with [`arduino-cli`](https://arduino.github.io/arduino-cli/) and the
-[ESP32 Arduino core](https://github.com/espressif/arduino-esp32) 3.x, using the libraries in this
-repo:
+Every sketch is built with the same board settings and the bundled libraries. To save typing:
 
 ```bash
 FQBN=esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=default_8MB
+arduino-cli board list          # find the port; the examples below use /dev/ttyACM0
+```
 
+Build, flash and open the serial monitor for any sketch like this:
+
+```bash
+arduino-cli compile --fqbn $FQBN --libraries libraries sketches/<name>
+arduino-cli upload  --fqbn $FQBN -p /dev/ttyACM0 sketches/<name>
+arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200
+```
+
+---
+
+## 4. Test each part on its own
+
+Before building the full scanner, check the sensor link and the IMU separately with three small
+sketches. Each one prints to the serial monitor.
+
+### 4a. Is the sensor talking at all? `nova20_diag`
+
+This sketch cycles through common baud rates, counts bytes and `0x59 0x59` frame headers, and
+dumps the first bytes in hex. **Expect** lots of headers at **921600**. If every rate shows
+0 bytes, check power and the TX/RX wires: sensor TX must go to IO17.
+
+### 4b. Are the frames valid? `nova20_test`
+
+This sketch parses the NOVA 20's 9-byte frames and prints one line per channel:
+
+```
+ch7 dist=1234 mm peak=812 temp=31
+[stat] bytes=184320 ok=20480 bad=0
+```
+
+**Expect** channels `ch0` to `ch19`, distances that change when you move your hand in front of
+the sensor, and `bad=0` or close to it.
+
+### 4c. Is the IMU working? `imu_probe`
+
+This sketch prints accelerometer and gyroscope readings five times a second:
+
+```
+acc +0.001 -0.002 -0.998 g   gyr   +0.12   -0.05   +0.08 dps
+```
+
+**Expect** about 1 g on one axis when the board lies flat, and gyro values close to 0 when it
+is still.
+
+### Optional: 2D view, `nova20_fan`
+
+This sketch shows a live distance fan on the screen in landscape, auto-ranging from 0.25 to
+20 m. It's a quick visual check that all 20 channels behave.
+
+---
+
+## 5. Configure the sensor mounting
+
+Open the `config` block at the top of
+[`sketches/nova20_cloud/nova20_cloud.ino`](sketches/nova20_cloud/nova20_cloud.ino) and set it
+to match your build. Directions are for the board held flat, screen up, with the LiDAR edge
+pointing away from you.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LIDAR_FWD_MM` | `60` | The LiDAR's optical centre is this far **forward** of the IMU (board centre) |
+| `LIDAR_DOWN_MM` | `20` | ...this far **below** the board (away from the screen) |
+| `LIDAR_LEFT_MM` | `20` | ...this far to the **left**. Use a negative value if it sits to the right |
+| `FAN_HORIZONTAL` | `1` | `1` if the 20-ray fan spreads left/right with the board flat, `0` if it spreads up/down |
+| `FAN_CH19_POSITIVE` | `1` | Side channel 19 is on: `1` = right (horizontal fan) or towards the screen (vertical fan) |
+| `COLOR_RANGE_MM` | `1000` | Distance at which the point colour reaches violet (see step 8) |
+
+Why the offsets matter: the board rotates around the IMU, not around the LiDAR. Each ray
+starts at the IMU position plus the offset, rotated by the current orientation. If the offsets
+are wrong, the walls smear when you tilt the board.
+
+---
+
+## 6. Build and flash the scanner
+
+```bash
 arduino-cli compile --fqbn $FQBN --libraries libraries sketches/nova20_cloud
 arduino-cli upload  --fqbn $FQBN -p /dev/ttyACM0 sketches/nova20_cloud
 ```
 
-`nova20_test` and `nova20_diag` only need `esp32:esp32:esp32s3:CDCOnBoot=cdc`.
+If the upload can't connect, hold **BOOT**, tap **RST**, release BOOT, and upload again.
+
+---
+
+## 7. Calibrate (first run)
+
+The screen walks you through calibration:
+
+1. Lay the board **flat**, screen up, and press **BOOT**. Keep it still for a second while it
+   measures gyro bias and which way is up.
+2. **First run only:** point the LiDAR at the **ceiling** and hold it still. This teaches the
+   sketch which board axis the sensor looks along.
+3. Lay it **flat** again. Calibration is saved to flash (NVS), so later boots skip it.
+
+Afterwards, a **short BOOT press** (board flat) recalibrates gyro bias and level, resets heading
+and clears the cloud. **Holding BOOT for 2 seconds** forgets everything and starts again from
+step 1.
+
+---
+
+## 8. Scan
+
+Stand in one spot and slowly sweep the device across the room. Each LiDAR ray becomes a point.
+
+**What you see**
+
+- **Point colour** shows distance from the LiDAR's current position as a full rainbow over the
+  first metre: red right at the sensor, then orange, yellow, green and blue, and violet at 1 m
+  and beyond. The legend at the bottom shows the scale, and `COLOR_RANGE_MM` changes it.
+  Because it's measured from where the LiDAR is now, colours update as you move.
+- **White squares** are the latest reading from each channel.
+- The **white dot and yellow line** show the LiDAR's position and direction.
+- The **top bar** holds four buttons, left to right: clear and reset, position tracking, sensor
+  view, and drag mode. The point count, yaw, pitch and scan rate are on the serial monitor
+  (every 2 seconds). After 100,000 points the oldest are overwritten.
+
+**Controls**
+
+| Control | Action |
+|---|---|
+| Drag | Rotate, move or zoom the view, depending on the mode |
+| **R / M / Z** button (rightmost) | Cycle the drag mode |
+| **Crossed arrows** button | Sensor view: the camera sits on the LiDAR and follows the IMU. Only zoom (field of view) stays manual |
+| **ẍ** button (x with two dots) | Position tracking on/off (see below) |
+| **Circular arrow** button (leftmost) | Clear and reset: wipes the cloud, sets the current position as the origin and the current LiDAR direction as the heading, and resets the view. Calibration is kept |
+| Double-tap | Pause recording. Double-tap again to resume. The cloud is kept |
+| BOOT short / 2 s hold | Recalibrate / start from scratch (step 7) |
+
+**Position tracking (ẍ button)**
+
+Without it, the scanner only knows its orientation, so you must rotate in place. With it, the
+accelerometer is integrated twice so the sensor's position moves through the 3D world, and you
+can shift the device to scan around things. The bottom bar shows `still` or `MOVING` and the
+position in metres.
+
+Accelerometer integration drifts, so use the technique it's designed for:
+
+1. Hold still until the bar says `still`. That moment resets velocity and re-learns gravity.
+2. Make one smooth move of a few centimetres, taking about 1 second, with a clear stop.
+3. Hold still again before the next move.
+
+Each time the board comes to rest, any velocity left over is treated as error and taken back out
+of the position. In testing with a ruler, 5 cm moves measured 49 mm on average, with typically
+±10 mm per move. Expect a few centimetres of drift per minute, and more if you tilt the board
+while moving.
+
+---
+
+## 9. Test and tune position tracking
+
+`nova20_cloud` accepts single-character commands over the serial port at 115200 baud:
+
+| Key | Action |
+|---|---|
+| `t` | Position tracking on/off (same as the ẍ button) |
+| `z` | Zero the position without clearing the cloud |
+| `c` | Clear the cloud |
+| `l` | Per-sample tracking log on/off |
+
+With the log on, the board prints about 220 lines per second:
+
+```
+I <ms> <linX> <linY> <linZ> <gyro> <jitter> <still> <vX> <vY> <vZ> <pX> <pY> <pZ>
+G <gravity x y z in g> fw <LiDAR direction x y z>          (once per second)
+```
+
+- `lin*` is world-frame linear acceleration with gravity removed, in units of 0.1 mg. World axes:
+  **+X** is right and **+Y** is forward at calibration time, and **+Z** is up.
+- `gyro` is the filtered rotation rate in 0.1 °/s, and `jitter` is how much the acceleration is
+  changing, in 0.1 mg. Both must stay below the `STILL_*` thresholds for `still` to become 1.
+- `v*` is velocity in mm/s and `p*` is position in mm.
+
+**A ruler test**
+
+1. Open the port, send `t` (if tracking is off) and `l`, then hold the board level and still.
+2. Send `z`, then move 5 cm right along a ruler, pause 3 seconds, move 5 cm back, pause, and
+   repeat three times.
+3. Read `pX` at each pause. It should step about +50 mm, then back to about 0, with `pY` and
+   `pZ` staying near 0. Do the same for up/down (`pZ`) and forward/back (`pY`).
+
+**Tuning values** (in the same `config` block)
+
+| Setting | Default | Effect |
+|---|---|---|
+| `STILL_GYRO_DPS` | `2.5` | Rotation rate below which the board can count as still. Raise it if `still` never shows while you hold it |
+| `STILL_ACC_G` | `0.008` | Acceleration jitter limit for still. Hand tremor is about 3–7 mg |
+| `STILL_MS` | `150` | How long both must stay below their limits |
+| `GRAV_LEARN_MS` | `500` | Still for this long before the gravity reference is updated |
+| `KP_MOVING` | `0.05` | Orientation filter gain while moving, so movement isn't mistaken for tilt |
+| `VEL_MAX_MMS` | `1500` | Velocity limit |
+
+---
+
+## 10. How the code works
+
+`nova20_cloud.ino` runs two FreeRTOS tasks:
+
+- **Sensor task (core 0)** parses LiDAR frames from `Serial1`, reads the IMU, touch panel and
+  BOOT button, and handles calibration.
+  - **Orientation:** a Mahony filter (gyro plus gravity, 6 degrees of freedom) gives a
+    quaternion from board to world.
+  - **Position** (when tracking is on): rotate the accelerometer reading into the world frame,
+    subtract the learned gravity vector, integrate twice, zero the velocity when still, and
+    correct the position at each stop.
+  - **Points:** each LiDAR frame gives a channel and a distance. The channel sets the ray's angle
+    in the fan (−20° to +20°). The ray is rotated into the world frame and added to the LiDAR
+    position. Points are stored in a 100,000-entry ring buffer in PSRAM as 16-bit millimetres,
+    and near-duplicates are skipped while the device is still.
+- **Render loop (core 1)** handles touch gestures and serial commands, projects every point (an
+  orthographic orbit camera, or a perspective camera on the LiDAR), colours it by distance using
+  a lookup table indexed by squared distance so the loop needs no square root, and pushes the
+  frame to the AMOLED.
+
+Heading (yaw) can't be corrected from gravity, and the board has no magnetometer, so it drifts
+slowly. Gyro bias is refined every time the board is still for a full second, which keeps that
+drift low.
+
+---
+
+## 11. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `nova20_diag` sees no bytes | Check 5 V on VBUS, and that sensor **TX goes to IO17** |
+| Many `bad` frames | Loose wire or noise. Keep the UART wires short |
+| Board aborts at boot with an I2C error | Don't use Waveshare's `ESP32_IO_Expander` library with `Wire` on core 3.x. These sketches drive the TCA9554 expander (0x20) directly |
+| Upload fails | Hold BOOT, tap RST, release BOOT, retry. Check the port with `arduino-cli board list` |
+| "NOT FLAT" during calibration | The screen must face up, within about 25° of level |
+| Fan is mirrored or on the wrong axis | Flip `FAN_CH19_POSITIVE` or `FAN_HORIZONTAL` (step 5) |
+| Walls smear when tilting | Measure and set the `LIDAR_*_MM` offsets (step 5) |
+| Position races off with tracking on | Make sure the bar shows `still` between moves. If it never does in your hand, raise `STILL_ACC_G` / `STILL_GYRO_DPS` |
+
+---
 
 ## Libraries
 
@@ -76,10 +326,6 @@ Waveshare's copy of `Arduino_DriveBus` differs from upstream. Each keeps its own
 
 The full vendor package (more examples, LVGL, ESP-IDF demos, factory firmware) is on the
 [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.8).
-
-Known issue: on ESP32 core 3.x, don't use Waveshare's `ESP32_IO_Expander` library together with
-`Wire`, because the board aborts at boot with an I2C driver conflict. The sketches drive the
-TCA9554 IO expander (I2C address 0x20) directly through `Wire` instead.
 
 ## License
 
