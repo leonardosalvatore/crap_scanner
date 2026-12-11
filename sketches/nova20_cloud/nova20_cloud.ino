@@ -1,0 +1,775 @@
+// NOVA20 + QMI8658 -> 3D point cloud on the Waveshare ESP32-S3-Touch-AMOLED-1.8
+//
+// Mount: NOVA20 points out the board's top edge (IMU +X). Sensor rotated 90 deg (2026-12-06) so
+// the 20-ray fan spreads LEFT/RIGHT with the board flat (FAN_HORIZONTAL 1).
+// (Earlier mount, emitter top-right/receiver left, gave a vertical fan: ch0 down, ch19 up.)
+// Use: stand in one spot and sweep/tilt the device; each ray becomes a 3D point
+// using the IMU orientation. No position tracking: rotate in place.
+//
+// BOOT button (GPIO0), board lying flat & still:
+//   short press  -> calibrate (gyro bias + up axis), zero heading, clear cloud
+//   hold 2 s     -> recalibrate from scratch: forget all calibration (incl. NVS),
+//                   then flat step + one-time "LiDAR at the ceiling" step
+// First run: after the flat press the screen asks you to point the LiDAR at the
+// ceiling once, then lay it flat again. Stored in NVS.
+// Touch: drag = rotate / move / zoom (cycle with the on-screen button, top-right).
+//        crossed-arrows button (left of it) = sensor view: the IMU steers a perspective camera
+//        sitting on the LiDAR and looking along the beam; only zoom (FOV) stays manual.
+//        double-tap = pause recording; double-tap again = clear cloud + reset view + record again.
+#include <Arduino.h>
+#include <Wire.h>
+#include <Preferences.h>
+#include "pin_config.h"
+#include "Arduino_GFX_Library.h"
+#include "Arduino_DriveBus_Library.h"
+#include "SensorQMI8658.hpp"
+#include "vec3.h"
+
+// ------------------------------------------------------------------ config
+#define LIDAR_RX 17
+#define LIDAR_TX 18
+#define BOOT_BTN 0
+#define NCH 20
+#define FAN_HORIZONTAL 1          // 1: fan spreads left/right with the board flat (sensor mounted flat)
+                                  // 0: fan spreads up/down (sensor mounted on its side)
+#define FAN_CH19_POSITIVE 1       // horizontal: 1 = ch19 on the RIGHT (looking at the screen), 0 = left
+                                  // vertical:   1 = ch19 toward the screen side, 0 = away
+#define MAXPTS 100000             // ring buffer, 6 B/point in PSRAM
+#define MIN_DIST_MM 30
+#define KP 1.0f                   // Mahony gains
+#define KI 0.02f
+
+// ------------------------------------------------------------------ hardware
+Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
+Arduino_GFX *panel = new Arduino_SH8601(bus, -1, 0, false, LCD_WIDTH, LCD_HEIGHT);
+Arduino_Canvas *gfx = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel, 0, 0, 0);
+const int W = LCD_WIDTH, H = LCD_HEIGHT;  // 368 x 448 portrait
+
+SensorQMI8658 qmi;
+std::shared_ptr<Arduino_IIC_DriveBus> IIC_Bus = std::make_shared<Arduino_HWIIC>(IIC_SDA, IIC_SCL, &Wire);
+void touchISR();
+std::unique_ptr<Arduino_IIC> touch(new Arduino_FT3x68(IIC_Bus, FT3168_DEVICE_ADDRESS, DRIVEBUS_DEFAULT_VALUE, TP_INT, touchISR));
+void touchISR() { touch->IIC_Interrupt_Flag = true; }
+
+Preferences prefs;
+
+// TCA9554 expander (0x20) P0-P2 = display/touch resets. Direct Wire access: the bundled
+// ESP_IOExpander lib uses the legacy I2C driver and aborts at boot on core 3.x.
+static void tcaWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(0x20); Wire.write(reg); Wire.write(val); Wire.endTransmission();
+}
+
+// Snap to the nearest +/- board axis if within ~25 deg (IMU axes are aligned with the PCB)
+static V3 snapAxis(V3 a) {
+  a = norm(a);
+  float ax = fabsf(a.x), ay = fabsf(a.y), az = fabsf(a.z);
+  const float c = 0.906f;
+  if (ax >= ay && ax >= az && ax > c) return v3(a.x > 0 ? 1 : -1, 0, 0);
+  if (ay >= ax && ay >= az && ay > c) return v3(0, a.y > 0 ? 1 : -1, 0);
+  if (az > c) return v3(0, 0, a.z > 0 ? 1 : -1);
+  return a;
+}
+
+// ------------------------------------------------------------------ orientation (Mahony 6-DOF)
+// q rotates body -> world. World: Z up, +Y = heading at calibration.
+float q0 = 1, q1 = 0, q2 = 0, q3 = 0;
+float iex = 0, iey = 0, iez = 0;
+
+static void mahony(float gx, float gy, float gz, float ax, float ay, float az, float dt) {
+  float n = sqrtf(ax * ax + ay * ay + az * az);
+  if (n > 0.85f && n < 1.15f) {  // only trust gravity when not accelerating much
+    ax /= n; ay /= n; az /= n;
+    float vx = 2 * (q1 * q3 - q0 * q2), vy = 2 * (q0 * q1 + q2 * q3), vz = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;
+    float ex = ay * vz - az * vy, ey = az * vx - ax * vz, ez = ax * vy - ay * vx;
+    iex += KI * ex * dt; iey += KI * ey * dt; iez += KI * ez * dt;
+    gx += KP * ex + iex; gy += KP * ey + iey; gz += KP * ez + iez;
+  }
+  float a = q0, b = q1, c = q2;
+  q0 += (-b * gx - c * gy - q3 * gz) * 0.5f * dt;
+  q1 += (a * gx + c * gz - q3 * gy) * 0.5f * dt;
+  q2 += (a * gy - b * gz + q3 * gx) * 0.5f * dt;
+  q3 += (a * gz + b * gy - c * gx) * 0.5f * dt;
+  float r = 1.0f / sqrtf(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+  q0 *= r; q1 *= r; q2 *= r; q3 *= r;
+}
+
+static V3 rotBW(V3 v) {  // body -> world
+  float r00 = 1 - 2 * (q2 * q2 + q3 * q3), r01 = 2 * (q1 * q2 - q0 * q3), r02 = 2 * (q1 * q3 + q0 * q2);
+  float r10 = 2 * (q1 * q2 + q0 * q3), r11 = 1 - 2 * (q1 * q1 + q3 * q3), r12 = 2 * (q2 * q3 - q0 * q1);
+  float r20 = 2 * (q1 * q3 - q0 * q2), r21 = 2 * (q2 * q3 + q0 * q1), r22 = 1 - 2 * (q1 * q1 + q2 * q2);
+  return {r00 * v.x + r01 * v.y + r02 * v.z, r10 * v.x + r11 * v.y + r12 * v.z, r20 * v.x + r21 * v.y + r22 * v.z};
+}
+
+// Set q from a measured body "up" vector, with body forward F mapped to world +Y heading.
+static void initPose(V3 upB, V3 F) {
+  V3 u = norm(upB);
+  V3 f = add(F, mul(u, -dot(F, u)));
+  if (len(f) < 0.2f) {  // forward is near vertical: use any horizontal reference
+    f = cross(u, fabsf(u.x) < 0.9f ? v3(1, 0, 0) : v3(0, 1, 0));
+  }
+  f = norm(f);
+  V3 r = cross(f, u);
+  // rows of world<-body matrix: X=r, Y=f, Z=u
+  float m00 = r.x, m01 = r.y, m02 = r.z, m10 = f.x, m11 = f.y, m12 = f.z, m20 = u.x, m21 = u.y, m22 = u.z;
+  float tr = m00 + m11 + m22;
+  if (tr > 0) {
+    float s = sqrtf(tr + 1.0f) * 2;
+    q0 = 0.25f * s; q1 = (m21 - m12) / s; q2 = (m02 - m20) / s; q3 = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    float s = sqrtf(1.0f + m00 - m11 - m22) * 2;
+    q0 = (m21 - m12) / s; q1 = 0.25f * s; q2 = (m01 + m10) / s; q3 = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    float s = sqrtf(1.0f + m11 - m00 - m22) * 2;
+    q0 = (m02 - m20) / s; q1 = (m01 + m10) / s; q2 = 0.25f * s; q3 = (m12 + m21) / s;
+  } else {
+    float s = sqrtf(1.0f + m22 - m00 - m11) * 2;
+    q0 = (m10 - m01) / s; q1 = (m02 + m20) / s; q2 = (m12 + m21) / s; q3 = 0.25f * s;
+  }
+  float n = 1.0f / sqrtf(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+  q0 *= n; q1 *= n; q2 *= n; q3 *= n;
+  iex = iey = iez = 0;
+}
+
+// ------------------------------------------------------------------ calibration state
+enum State { NEED_CAL, CAL_FLAT, CAL_FORWARD, CAL_FLAT_AGAIN, RUNNING };
+volatile State state = NEED_CAL;
+V3 gyroBias = {0, 0, 0};   // dps
+V3 axisUp = {0, 0, -1};    // body axis pointing out of the screen when flat (measured up)
+V3 axisFwd = {0, 1, 0};    // body axis toward the LiDAR
+bool fwdValid = false, calValid = false;
+V3 fanAxis;                // body direction ch19 tilts toward (perpendicular to axisFwd)
+V3 axisRight, axisUpOrtho; // body right / up, both perpendicular to axisFwd (sensor-view camera)
+
+static void computeFanAxes() {
+  V3 u = norm(add(axisUp, mul(axisFwd, -dot(axisUp, axisFwd))));
+  // board's right side (looking at the screen, LiDAR edge away from you) = forward x up
+  axisRight = norm(cross(axisFwd, u));
+  axisUpOrtho = u;
+  V3 a = FAN_HORIZONTAL ? axisRight : u;
+  fanAxis = mul(a, FAN_CH19_POSITIVE ? 1.0f : -1.0f);
+}
+
+static void saveCal() {
+  prefs.putBytes("bias", &gyroBias, sizeof(V3));
+  prefs.putBytes("up", &axisUp, sizeof(V3));
+  prefs.putBytes("fwd", &axisFwd, sizeof(V3));
+  prefs.putBool("fwdOk", fwdValid);
+  prefs.putBool("calOk", calValid);
+}
+
+static void loadCal() {
+  calValid = prefs.getBool("calOk", false);
+  fwdValid = prefs.getBool("fwdOk", false);
+  if (calValid) {
+    prefs.getBytes("bias", &gyroBias, sizeof(V3));
+    prefs.getBytes("up", &axisUp, sizeof(V3));
+  }
+  if (fwdValid) prefs.getBytes("fwd", &axisFwd, sizeof(V3));
+  // reject a stored "up" that is not the screen normal or coincides with forward
+  if (calValid && (fabsf(axisUp.z) < 0.9f || (fwdValid && fabsf(dot(axisUp, axisFwd)) > 0.5f))) calValid = false;
+}
+
+// Stillness detector: 1 s windows; still = gyro spread < 2 dps, accel spread < 0.03 g, |a| ~ 1 g
+struct StillWin {
+  uint32_t t0 = 0, n = 0;
+  V3 sa = {0, 0, 0}, sg = {0, 0, 0};
+  V3 amin, amax, gmin, gmax;
+  void reset() { t0 = millis(); n = 0; sa = sg = v3(0, 0, 0); amin = gmin = v3(1e9, 1e9, 1e9); amax = gmax = v3(-1e9, -1e9, -1e9); }
+  static void mm(V3 &lo, V3 &hi, V3 v) {
+    lo.x = min(lo.x, v.x); lo.y = min(lo.y, v.y); lo.z = min(lo.z, v.z);
+    hi.x = max(hi.x, v.x); hi.y = max(hi.y, v.y); hi.z = max(hi.z, v.z);
+  }
+  // returns 1 = still window done, -1 = window done but moving, 0 = still collecting
+  int add(V3 a, V3 g, V3 &aMean, V3 &gMean) {
+    sa = ::add(sa, a); sg = ::add(sg, g); n++;
+    mm(amin, amax, a); mm(gmin, gmax, g);
+    if (millis() - t0 < 1000) return 0;
+    aMean = mul(sa, 1.0f / n); gMean = mul(sg, 1.0f / n);
+    bool still = (gmax.x - gmin.x < 2 && gmax.y - gmin.y < 2 && gmax.z - gmin.z < 2) &&
+                 (amax.x - amin.x < 0.03f && amax.y - amin.y < 0.03f && amax.z - amin.z < 0.03f) &&
+                 fabsf(len(aMean) - 1.0f) < 0.08f;
+    reset();
+    return still ? 1 : -1;
+  }
+} stillWin;
+
+// ------------------------------------------------------------------ shared data (sensor task -> UI)
+int16_t (*pts)[3] = nullptr;          // world mm
+volatile uint32_t nPts = 0;           // total written; index = n % MAXPTS
+volatile int16_t bbMin[3], bbMax[3];  // cloud bounding box (includes origin)
+V3 livePt[NCH];                       // latest point per channel (world mm)
+volatile bool liveValid[NCH];
+volatile float yawDeg = 0, pitchDeg = 0;
+V3 fwdWorld = {0, 1, 0};
+V3 rightWorld = {1, 0, 0}, upWorld = {0, 0, 1};  // sensor right / up in world (sensor-view camera)
+volatile float scanHz = 0;
+volatile uint32_t badFrames = 0;
+volatile int touchX = -1, touchY = -1;     // finger 1
+volatile int touch2X = -1, touch2Y = -1;   // finger 2 (when touchN == 2)
+volatile int touchN = 0;                   // fingers currently down
+volatile bool touchDown = false;
+volatile uint32_t touchIrqs = 0, touchReads = 0;
+volatile uint16_t rawDist[NCH];  // latest raw distance per channel (for the serial "near" list)
+volatile bool clearReq = false;
+volatile bool recording = true;  // false = paused: live rays still shown, nothing added to the cloud
+volatile uint32_t calMsgUntil = 0;
+volatile bool notFlat = false;
+
+static void clearCloud() {
+  nPts = 0;
+  for (int i = 0; i < 3; i++) { bbMin[i] = 0; bbMax[i] = 0; }
+  for (int i = 0; i < NCH; i++) liveValid[i] = false;
+}
+
+// ------------------------------------------------------------------ sensor task (core 0): LiDAR, IMU, touch, button
+static V3 lastAdded[NCH];
+
+static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
+  rawDist[ch] = d;
+  if (state != RUNNING) return;
+  if (d == 0xFFFF || d < MIN_DIST_MM) { liveValid[ch] = false; return; }
+  float e = (-20.0f + ch * 40.0f / 19.0f) * DEG_TO_RAD;
+  V3 dirB = add(mul(axisFwd, cosf(e)), mul(fanAxis, sinf(e)));
+  V3 p = mul(rotBW(dirB), (float)d);
+  livePt[ch] = p;
+  liveValid[ch] = true;
+  if (!recording) return;
+  // skip near-duplicates when the device is still
+  V3 dlt = add(p, mul(lastAdded[ch], -1));
+  if (len(dlt) < max(15.0f, d * 0.01f)) return;
+  lastAdded[ch] = p;
+  int16_t c[3] = {(int16_t)constrain(p.x, -32000.f, 32000.f), (int16_t)constrain(p.y, -32000.f, 32000.f),
+                  (int16_t)constrain(p.z, -32000.f, 32000.f)};
+  uint32_t i = nPts % MAXPTS;
+  pts[i][0] = c[0]; pts[i][1] = c[1]; pts[i][2] = c[2];
+  for (int k = 0; k < 3; k++) { if (c[k] < bbMin[k]) bbMin[k] = c[k]; if (c[k] > bbMax[k]) bbMax[k] = c[k]; }
+  nPts = nPts + 1;
+}
+
+static void sensorTask(void *) {
+  uint8_t buf[9]; int idx = 0;
+  uint32_t lastImuUs = micros(), lastTouch = 0, scanCount = 0, hzT0 = millis(), hzS0 = 0;
+  bool btnPrev = true; uint32_t btnDownAt = 0;
+  bool longFired = false;
+
+  for (;;) {
+    // ---- LiDAR
+    while (Serial1.available()) {
+      uint8_t b = Serial1.read();
+      if (idx == 0 && b != 0x59) continue;
+      if (idx == 1 && b != 0x59) { idx = 0; continue; }
+      buf[idx++] = b;
+      if (idx < 9) continue;
+      idx = 0;
+      uint8_t sum = 0;
+      for (int i = 0; i < 8; i++) sum += buf[i];
+      if (sum != buf[8]) { badFrames = badFrames + 1; continue; }
+      if (buf[7] >= NCH) continue;
+      onLidarFrame(buf[7], buf[2] | (buf[3] << 8), buf[4] | (buf[5] << 8));
+      if (buf[7] == NCH - 1) {
+        scanCount++;
+        // per-scan channel strip for debugging: ch0 ... ch19, '#' <40cm, '+' <1m, '.' farther, ' ' none
+        char strip[NCH + 1];
+        for (int c = 0; c < NCH; c++) {
+          uint16_t d = rawDist[c];
+          strip[c] = (d == 0xFFFF || d == 0) ? ' ' : d < 400 ? '#' : d < 1000 ? '+' : '.';
+        }
+        strip[NCH] = 0;
+        Serial.printf("scan |%s| ch0..ch19\n", strip);
+      }
+    }
+    if (millis() - hzT0 >= 1000) { scanHz = (scanCount - hzS0) * 1000.0f / (millis() - hzT0); hzT0 = millis(); hzS0 = scanCount; }
+
+    // ---- clear request from the UI (X button): wipe the cloud only
+    if (clearReq) {
+      clearCloud();
+      for (int c = 0; c < NCH; c++) lastAdded[c] = v3(1e9f, 1e9f, 1e9f);
+      clearReq = false;
+    }
+
+    // ---- BOOT button
+    bool btn = digitalRead(BOOT_BTN);
+    if (!btn && btnPrev) { btnDownAt = millis(); longFired = false; }
+    if (!btn && !longFired && millis() - btnDownAt >= 2000) {
+      // held 2 s: forget everything (RAM + NVS) and restart the full setup
+      longFired = true;
+      prefs.clear();
+      calValid = fwdValid = false;
+      gyroBias = v3(0, 0, 0);
+      clearCloud();
+      state = CAL_FLAT;
+      notFlat = false;
+      stillWin.reset();
+    }
+    if (btn && !btnPrev && !longFired && millis() - btnDownAt > 40) {  // short press released
+      state = CAL_FLAT;
+      notFlat = false;
+      stillWin.reset();
+    }
+    btnPrev = btn;
+
+    // ---- IMU
+    if (qmi.getDataReady()) {
+      V3 a, g;
+      qmi.getAccelerometer(a.x, a.y, a.z);
+      qmi.getGyroscope(g.x, g.y, g.z);
+      uint32_t now = micros();
+      float dt = min((now - lastImuUs) * 1e-6f, 0.05f);
+      lastImuUs = now;
+
+      V3 aMean, gMean;
+      if (state == CAL_FLAT || state == CAL_FLAT_AGAIN) {
+        int r = stillWin.add(a, g, aMean, gMean);
+        // "Flat" = IMU Z axis (screen normal on this board) within ~25 deg of vertical.
+        bool flat = r == 1 && fabsf(norm(aMean).z) > 0.9f;
+        if (r == 1) notFlat = !flat;
+        bool ok = flat;
+        if (ok) {
+          gyroBias = gMean;
+          axisUp = snapAxis(aMean);
+          calValid = true;
+          if (!fwdValid) {
+            state = CAL_FORWARD;
+          } else {
+            computeFanAxes();
+            initPose(aMean, axisFwd);
+            saveCal();
+            clearCloud();
+            calMsgUntil = millis() + 1500;
+            stillWin.reset();
+            state = RUNNING;
+          }
+        }
+      } else if (state == CAL_FORWARD) {
+        int r = stillWin.add(a, g, aMean, gMean);
+        if (r == 1 && fabsf(norm(aMean).z) < 0.5f) {  // board upright: LiDAR pointing up
+          V3 f = snapAxis(aMean);
+          axisFwd = norm(add(f, mul(axisUp, -dot(f, axisUp))));
+          fwdValid = true;
+          state = CAL_FLAT_AGAIN;
+          notFlat = false;
+          stillWin.reset();
+        }
+      } else if (state == RUNNING) {
+        // Zero-rate update: whenever the device is still for a 1 s window, refine the gyro bias
+        // (yaw is not observable from gravity, so this is what keeps heading drift down).
+        if (stillWin.add(a, g, aMean, gMean) == 1) gyroBias = add(mul(gyroBias, 0.5f), mul(gMean, 0.5f));
+        V3 gc = add(g, mul(gyroBias, -1));
+        mahony(gc.x * DEG_TO_RAD, gc.y * DEG_TO_RAD, gc.z * DEG_TO_RAD, a.x, a.y, a.z, dt);
+        V3 fw = rotBW(axisFwd);
+        fwdWorld = fw;
+        rightWorld = rotBW(axisRight);
+        upWorld = rotBW(axisUpOrtho);
+        yawDeg = atan2f(fw.x, fw.y) * RAD_TO_DEG;
+        pitchDeg = asinf(constrain(fw.z, -1.f, 1.f)) * RAD_TO_DEG;
+      }
+    }
+
+    // ---- touch (all I2C stays on this task). Read only on TP_INT: the FT3168 sleeps
+    // and NACKs when idle. No interrupt for 80 ms = finger lifted.
+    if (touch->IIC_Interrupt_Flag) {
+      touch->IIC_Interrupt_Flag = false;
+      touchIrqs = touchIrqs + 1;
+      int fingers = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH_FINGER_NUMBER);
+      if (fingers > 0) {
+        if (fingers >= 2) {
+          touchX = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH1_COORDINATE_X);
+          touchY = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH1_COORDINATE_Y);
+          touch2X = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH2_COORDINATE_X);
+          touch2Y = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH2_COORDINATE_Y);
+          touchN = 2;
+        } else {
+          touchX = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
+          touchY = (int)touch->IIC_Read_Device_Value(touch->Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
+          touchN = 1;
+        }
+        touchDown = true;
+        lastTouch = millis();
+        touchReads = touchReads + 1;
+      }
+    }
+    if (touchDown && millis() - lastTouch > 80) { touchDown = false; touchN = 0; }
+    vTaskDelay(1);
+  }
+}
+
+// ------------------------------------------------------------------ rendering (core 1)
+enum DragMode { DM_ROTATE, DM_MOVE, DM_ZOOM };
+DragMode dragMode = DM_ROTATE;  // cycled by the on-screen button
+// on-screen mode button (top-right, in the status bar)
+const int BTN_W = 48, BTN_H = 43, BTN_X = 368 - BTN_W - 4, BTN_Y = 3;
+// sensor-view button, left of the mode button
+const int FBTN_X = BTN_X - BTN_W - 6;
+static bool inBtn(float x, float y) { return x >= BTN_X - 3 && y <= BTN_Y + BTN_H + 8; }
+static bool inFollowBtn(float x, float y) { return x >= FBTN_X - 8 && x < BTN_X - 3 && y <= BTN_Y + BTN_H + 8; }
+bool followSensor = false;    // camera rides on the sensor, looking along the beam (perspective)
+float followZoom = 1.0f;      // focal length multiplier in sensor view
+const float FOLLOW_HFOV_DEG = 70.0f;
+const float FOLLOW_NEAR_MM = 50.0f;
+const int TOP = 46;     // status bar height
+const int BOT = 22;     // hint bar height
+float camAz = 0, camEl = 89;  // degrees; az 0 = looking along initial heading, from behind
+float viewScale = 0.1f;       // px per mm (smoothed)
+V3 pivot = {0, 0, 0};
+V3 userPan = {0, 0, 0};       // world-mm offset of the view centre (two-finger drag)
+float userZoom = 1.0f;        // multiplies the auto-fit scale (pinch)
+const float VIEW_SPAN_MM = 3000.0f;  // default zoom: 3 m from screen edge to screen edge
+const float CAM_AZ0 = 0, CAM_EL0 = 89;  // default view: top-down, initial heading = up on screen
+uint16_t lut[64];
+
+static uint16_t hsv565(float h, float s, float v) {
+  float c = v * s, x = c * (1 - fabsf(fmodf(h / 60.0f, 2) - 1)), m = v - c, r, g, b;
+  if (h < 60) { r = c; g = x; b = 0; } else if (h < 120) { r = x; g = c; b = 0; }
+  else if (h < 180) { r = 0; g = c; b = x; } else if (h < 240) { r = 0; g = x; b = c; }
+  else if (h < 300) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+  return RGB565((uint8_t)((r + m) * 255), (uint8_t)((g + m) * 255), (uint8_t)((b + m) * 255));
+}
+
+static void centerText(const char *s, int y, int size, uint16_t col) {
+  gfx->setTextSize(size);
+  gfx->setTextColor(col);
+  gfx->setCursor((W - (int)strlen(s) * 6 * size) / 2, y);
+  gfx->print(s);
+}
+
+static void renderCalScreen() {
+  gfx->fillScreen(BLACK);
+  centerText("NOVA20 3D", 40, 3, WHITE);
+  uint16_t hi = RGB565(255, 200, 60), lo = RGB565(150, 150, 160);
+  switch (state) {
+    case NEED_CAL:
+      centerText("Lay the board FLAT,", 170, 2, hi);
+      centerText("screen up, then press", 196, 2, hi);
+      centerText("the BOOT button", 222, 2, hi);
+      break;
+    case CAL_FLAT:
+    case CAL_FLAT_AGAIN:
+      centerText(state == CAL_FLAT ? "Calibrating..." : "Now lay it FLAT again", 180, 2, hi);
+      centerText("keep it flat and still", 210, 2, lo);
+      if (notFlat) centerText("NOT FLAT - lay it down", 250, 2, RED);
+      break;
+    case CAL_FORWARD:
+      centerText("One-time setup:", 160, 2, hi);
+      centerText("point the LiDAR at", 190, 2, hi);
+      centerText("the CEILING, hold still", 216, 2, hi);
+      break;
+    default: break;
+  }
+  centerText("BOOT: press = calibrate", H - 40, 1, lo);
+  centerText("hold 2s = recalibrate from scratch", H - 26, 1, lo);
+  gfx->flush();
+}
+
+static void renderCloud() {
+  uint16_t *fb = gfx->getFramebuffer();
+  gfx->fillScreen(BLACK);
+
+  // view basis: orthographic orbit camera, or perspective camera on the sensor
+  V3 f, r, u;
+  if (followSensor) {
+    f = fwdWorld; r = rightWorld; u = upWorld;
+  } else {
+    float az = camAz * DEG_TO_RAD, el = camEl * DEG_TO_RAD;
+    f = v3(sinf(az) * cosf(el), cosf(az) * cosf(el), -sinf(el));
+    r = v3(cosf(az), -sinf(az), 0);
+    u = cross(r, f);
+  }
+
+  // auto fit: bounding sphere of the cloud, smoothed
+  V3 lo = v3(bbMin[0], bbMin[1], bbMin[2]), hi = v3(bbMax[0], bbMax[1], bbMax[2]);
+  V3 c = mul(add(lo, hi), 0.5f);
+  // fixed default scale: VIEW_SPAN_MM across the screen width, centred on the sensor
+  float target = W / VIEW_SPAN_MM * userZoom;
+  float rad = 0.5f * VIEW_SPAN_MM / userZoom;  // half the visible span (mm), for the pointer length
+  viewScale += (target - viewScale) * 0.35f;
+  V3 pivTarget = userPan;
+  pivot = add(pivot, mul(add(pivTarget, mul(pivot, -1)), 0.35f));
+  const float cx = W / 2, cy = TOP + (H - TOP - BOT) / 2;
+  float zLo = lo.z, zSpan = max(100.0f, hi.z - lo.z);
+
+  // precompute projection coefficients: sx = ax*x + ay*y + az*z + a0
+  float s = viewScale;
+  float rx = r.x * s, ry = r.y * s, rz = r.z * s, r0 = cx - dot(pivot, r) * s;
+  float ux = u.x * s, uy = u.y * s, uz = u.z * s, u0 = cy + dot(pivot, u) * s;
+
+  // perspective (sensor view): camera at the sensor origin, focal length in px
+  const float fp = (W * 0.5f) / tanf(FOLLOW_HFOV_DEG * 0.5f * DEG_TO_RAD) * followZoom;
+
+  uint32_t n = nPts, cnt = min<uint32_t>(n, MAXPTS);
+  for (uint32_t i = 0; i < cnt; i++) {
+    float x = pts[i][0], y = pts[i][1], z = pts[i][2];
+    int sx, sy;
+    if (followSensor) {
+      float zc = f.x * x + f.y * y + f.z * z;
+      if (zc < FOLLOW_NEAR_MM) continue;
+      float k = fp / zc;
+      sx = (int)(cx + (r.x * x + r.y * y + r.z * z) * k);
+      sy = (int)(cy - (u.x * x + u.y * y + u.z * z) * k);
+    } else {
+      sx = (int)(rx * x + ry * y + rz * z + r0);
+      sy = (int)(u0 - (ux * x + uy * y + uz * z));
+    }
+    if (sx < 0 || sx >= W - 1 || sy < TOP || sy >= H - BOT - 1) continue;
+    int li = (int)((z - zLo) / zSpan * 63.0f);
+    uint16_t col = lut[constrain(li, 0, 63)];
+    uint16_t *p = fb + sy * W + sx;
+    p[0] = col; p[1] = col; p[W] = col; p[W + 1] = col;
+  }
+
+  // returns false if the point is behind the camera (sensor view)
+  auto proj = [&](V3 p, int &sx, int &sy) -> bool {
+    if (followSensor) {
+      float zc = dot(p, f);
+      if (zc < FOLLOW_NEAR_MM) return false;
+      sx = (int)(cx + dot(p, r) * fp / zc);
+      sy = (int)(cy - dot(p, u) * fp / zc);
+      return true;
+    }
+    sx = (int)(rx * p.x + ry * p.y + rz * p.z + r0);
+    sy = (int)(u0 - (ux * p.x + uy * p.y + uz * p.z));
+    return true;
+  };
+
+  // sensor origin + pointing direction (orbit view), or a crosshair on the beam axis (sensor view)
+  if (followSensor) {
+    gfx->drawFastHLine((int)cx - 10, (int)cy, 21, YELLOW);
+    gfx->drawFastVLine((int)cx, (int)cy - 10, 21, YELLOW);
+  } else {
+    int ox, oy, px, py;
+    proj(v3(0, 0, 0), ox, oy);
+    proj(mul(fwdWorld, rad * 0.35f), px, py);
+    gfx->drawLine(ox, oy, px, py, YELLOW);
+    gfx->fillCircle(ox, oy, 4, WHITE);
+  }
+  for (int ch = 0; ch < NCH; ch++) {
+    if (!recording || !liveValid[ch]) continue;  // no live points while paused
+    int lx, ly;
+    if (!proj(livePt[ch], lx, ly)) continue;
+    if (ly > TOP && ly < H - BOT) gfx->fillRect(lx - 1, ly - 1, 4, 4, WHITE);
+  }
+
+  // axis gizmo (X red, Y green = initial heading, Z blue = up)
+  const int gx0 = 30, gy0 = H - BOT - 26;
+  V3 ax[3] = {v3(1, 0, 0), v3(0, 1, 0), v3(0, 0, 1)};
+  uint16_t ac[3] = {RED, GREEN, RGB565(80, 140, 255)};
+  for (int k = 0; k < 3; k++)
+    gfx->drawLine(gx0, gy0, gx0 + (int)(dot(ax[k], r) * 20), gy0 - (int)(dot(ax[k], u) * 20), ac[k]);
+
+  // status
+  char line[64];
+  gfx->fillRect(0, 0, W, TOP, BLACK);
+  gfx->setTextSize(2);
+  gfx->setTextColor(WHITE);
+  gfx->setCursor(8, 6);
+  snprintf(line, sizeof(line), "%u pts", (unsigned)min<uint32_t>(n, MAXPTS));
+  gfx->print(line);
+  gfx->setTextSize(1);
+  gfx->setTextColor(RGB565(150, 150, 160));
+  gfx->setCursor(8, 28);
+  if (badFrames) snprintf(line, sizeof(line), "yaw %+.0f pitch %+.0f %.0fHz bad%u", (float)yawDeg, (float)pitchDeg,
+                         (float)scanHz, (unsigned)badFrames);
+  else snprintf(line, sizeof(line), "yaw %+.0f  pitch %+.0f  %.0f Hz", (float)yawDeg, (float)pitchDeg, (float)scanHz);
+  gfx->print(line);
+  if (n > MAXPTS) { gfx->setTextSize(1); gfx->setCursor(150, 12); gfx->setTextColor(RGB565(255, 160, 0)); gfx->print("FULL"); }
+  if (millis() < calMsgUntil) centerText("calibrated - cloud cleared", TOP + 6, 1, GREEN);
+  // 1 m scale bar (bottom-right); perspective has no fixed scale, so show the field of view instead
+  if (followSensor) {
+    float hfov = 2.0f * atanf(W * 0.5f / fp) * RAD_TO_DEG;
+    snprintf(line, sizeof(line), "FOV %.0f deg", hfov);
+    gfx->setTextSize(1);
+    gfx->setTextColor(WHITE);
+    gfx->setCursor(W - 12 - (int)strlen(line) * 6, H - BOT - 14);
+    gfx->print(line);
+  } else {
+    int bl = (int)(1000.0f * viewScale);
+    const char *bt = "1 m";
+    if (bl > W / 2) { bl = (int)(100.0f * viewScale); bt = "10 cm"; }
+    else if (bl < 20) { bl = (int)(10000.0f * viewScale); bt = "10 m"; }
+    int bx = W - 12 - bl, by = H - BOT - 10;
+    gfx->drawFastHLine(bx, by, bl, WHITE);
+    gfx->drawFastVLine(bx, by - 4, 9, WHITE);
+    gfx->drawFastVLine(bx + bl, by - 4, 9, WHITE);
+    gfx->setTextSize(1);
+    gfx->setTextColor(WHITE);
+    gfx->setCursor(bx + bl / 2 - (int)strlen(bt) * 3, by - 14);
+    gfx->print(bt);
+  }
+
+  // mode button
+  uint16_t bc = dragMode == DM_MOVE ? RGB565(255, 170, 0) : dragMode == DM_ZOOM ? RGB565(80, 220, 120) : RGB565(0, 170, 255);
+  gfx->fillRoundRect(BTN_X, BTN_Y, BTN_W, BTN_H, 8, RGB565(25, 25, 32));
+  gfx->drawRoundRect(BTN_X, BTN_Y, BTN_W, BTN_H, 8, bc);
+  gfx->setTextSize(3);
+  gfx->setTextColor(bc);
+  const char *lbl = dragMode == DM_MOVE ? "M" : dragMode == DM_ZOOM ? "Z" : "R";
+  gfx->setCursor(BTN_X + (BTN_W - 18) / 2, BTN_Y + (BTN_H - 21) / 2);
+  gfx->print(lbl);
+
+  // sensor-view button: two crossed double-headed arrows
+  {
+    uint16_t fc = followSensor ? RGB565(255, 220, 0) : RGB565(120, 120, 130);
+    gfx->fillRoundRect(FBTN_X, BTN_Y, BTN_W, BTN_H, 8, followSensor ? RGB565(60, 50, 0) : RGB565(25, 25, 32));
+    gfx->drawRoundRect(FBTN_X, BTN_Y, BTN_W, BTN_H, 8, fc);
+    const int mx = FBTN_X + BTN_W / 2, my = BTN_Y + BTN_H / 2, a = 15, t = 5;
+    gfx->fillRect(mx - a + t, my - 1, 2 * (a - t) + 1, 3, fc);
+    gfx->fillRect(mx - 1, my - a + t, 3, 2 * (a - t) + 1, fc);
+    gfx->fillTriangle(mx - a, my, mx - a + t + 1, my - t, mx - a + t + 1, my + t, fc);
+    gfx->fillTriangle(mx + a, my, mx + a - t - 1, my - t, mx + a - t - 1, my + t, fc);
+    gfx->fillTriangle(mx, my - a, mx - t, my - a + t + 1, mx + t, my - a + t + 1, fc);
+    gfx->fillTriangle(mx, my + a, mx - t, my + a - t - 1, mx + t, my + a - t - 1, fc);
+  }
+
+  if (!recording) {
+    centerText("Pause", TOP + 8, 2, RGB565(255, 80, 80));
+  }
+  if (followSensor)
+    centerText(recording ? "sensor view  Z: drag = FOV  2x tap: pause" : "sensor view  Z: drag = FOV  2x tap: restart",
+               H - 15, 1, RGB565(110, 110, 120));
+  else
+    centerText(recording ? "R/M/Z: drag mode    2x tap: pause" : "R/M/Z: drag mode    2x tap: restart",
+               H - 15, 1, RGB565(110, 110, 120));
+
+  gfx->flush();
+}
+
+// ------------------------------------------------------------------ setup / loop
+void setup() {
+  Serial.begin(115200);
+  pinMode(BOOT_BTN, INPUT_PULLUP);
+
+  Serial1.setRxBufferSize(4096);
+  Serial1.begin(921600, SERIAL_8N1, LIDAR_RX, LIDAR_TX);
+  gpio_pullup_en((gpio_num_t)LIDAR_RX);
+
+  pts = (int16_t(*)[3])ps_malloc(MAXPTS * sizeof(int16_t) * 3);
+  for (int i = 0; i < 64; i++) lut[i] = hsv565(250.0f - i * 250.0f / 63.0f, 0.9f, 1.0f);  // low=blue .. high=red
+
+  Wire.begin(IIC_SDA, IIC_SCL);
+  tcaWrite(0x01, 0x00);
+  tcaWrite(0x03, 0xF8);
+  delay(20);
+  tcaWrite(0x01, 0x07);
+  delay(50);
+
+  if (!gfx->begin(80000000) || !pts) {
+    Serial.println("display/PSRAM init failed");
+    while (true) delay(1000);
+  }
+  panel->Display_Brightness(200);
+
+  if (!qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, IIC_SDA, IIC_SCL)) Serial.println("QMI8658 not found");
+  qmi.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_250Hz, SensorQMI8658::LPF_MODE_0);
+  qmi.configGyroscope(SensorQMI8658::GYR_RANGE_512DPS, SensorQMI8658::GYR_ODR_224_2Hz, SensorQMI8658::LPF_MODE_0);
+  qmi.enableAccelerometer();
+  qmi.enableGyroscope();
+  Wire.setClock(400000);
+
+  if (!touch->begin()) Serial.println("FT3168 touch init failed");
+  touch->IIC_Write_Device_State(touch->Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
+                                touch->Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+
+  prefs.begin("nova3d", false);
+  loadCal();
+  clearCloud();
+  if (calValid && fwdValid) {
+    // Resume with stored calibration: pose from current gravity, heading = current LiDAR direction
+    computeFanAxes();
+    V3 a = {0, 0, 0};
+    int n = 0;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 300) {
+      if (qmi.getDataReady()) { V3 s; qmi.getAccelerometer(s.x, s.y, s.z); a = add(a, s); n++; }
+      delay(4);
+    }
+    initPose(n ? a : axisUp, axisFwd);
+    stillWin.reset();
+    state = RUNNING;
+  }
+
+  xTaskCreatePinnedToCore(sensorTask, "sensors", 8192, nullptr, 3, nullptr, 0);
+  Serial.printf("NOVA20 3D start. cal=%d fwd=%d up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n", calValid, fwdValid,
+                axisUp.x, axisUp.y, axisUp.z, axisFwd.x, axisFwd.y, axisFwd.z);
+}
+
+// Touch: drag = rotate / move / zoom (per mode), tap the corner button = next mode, double-tap = reset view
+static void panBy(float dxPx, float dyPx) {
+  float az = camAz * DEG_TO_RAD, el = camEl * DEG_TO_RAD;
+  V3 f = v3(sinf(az) * cosf(el), cosf(az) * cosf(el), -sinf(el));
+  V3 r = v3(cosf(az), -sinf(az), 0);
+  V3 u = cross(r, f);
+  float s = max(1e-6f, viewScale);
+  userPan = add(userPan, mul(r, -dxPx / s));  // scene follows the finger
+  userPan = add(userPan, mul(u, dyPx / s));
+}
+
+static void handleGestures() {
+  static bool prevDown = false, onBtn = false, onFollowBtn = false, moved = false;
+  static float lastX, lastY, startX, startY;
+  static uint32_t downAt = 0, lastTapAt = 0;
+
+  bool down = touchDown;
+  float x = touchX, y = touchY;
+
+  if (down && !prevDown) {
+    downAt = millis(); startX = lastX = x; startY = lastY = y; moved = false;
+    onBtn = inBtn(x, y);
+    onFollowBtn = inFollowBtn(x, y);
+  }
+  if (down && prevDown && !onBtn && !onFollowBtn) {
+    float dx = x - lastX, dy = y - lastY;
+    if (hypotf(x - startX, y - startY) > 8) moved = true;
+    if (followSensor) {  // the IMU drives the camera: only zoom (focal length) is manual
+      if (dragMode == DM_ZOOM) followZoom = constrain(followZoom * expf(-dy * 0.01f), 0.5f, 8.0f);
+    } else if (dragMode == DM_MOVE) panBy(dx, dy);
+    else if (dragMode == DM_ZOOM) userZoom = constrain(userZoom * expf(-dy * 0.01f), 0.2f, 30.0f);  // up = in
+    else {
+      camAz += dx * 0.4f;
+      camEl = constrain(camEl + dy * 0.4f, -89.0f, 89.0f);
+    }
+  }
+  if (down) { lastX = x; lastY = y; }
+
+  if (!down && prevDown) {  // released
+    if (onBtn) {
+      dragMode = (DragMode)((dragMode + 1) % 3);
+    } else if (onFollowBtn) {
+      followSensor = !followSensor;
+    } else if (!moved && millis() - downAt < 300) {
+      if (millis() - lastTapAt < 400) {  // double-tap: pause, or restart from scratch
+        if (recording) {
+          recording = false;
+        } else {
+          clearReq = true;  // sensor task clears the cloud (calibration untouched)
+          camAz = CAM_AZ0; camEl = CAM_EL0; userPan = v3(0, 0, 0); userZoom = 1.0f; followZoom = 1.0f;
+          recording = true;
+        }
+        lastTapAt = 0;
+      } else lastTapAt = millis();
+    }
+  }
+  prevDown = down;
+}
+
+void loop() {
+  handleGestures();
+
+  uint32_t t0 = millis();
+  if (state == RUNNING) renderCloud();
+  else { renderCalScreen(); delay(50); }
+
+  static uint32_t dbg = 0;
+  if (millis() - dbg > 2000) {
+    dbg = millis();
+    char nearBuf[128] = "";
+    for (int c = 0; c < NCH; c++)
+      if (rawDist[c] != 0xFFFF && rawDist[c] > 0 && rawDist[c] < 400)
+        snprintf(nearBuf + strlen(nearBuf), sizeof(nearBuf) - strlen(nearBuf), " ch%d=%u", c, rawDist[c]);
+    Serial.printf("near(<40cm):%s\n", nearBuf[0] ? nearBuf : " none");
+    Serial.printf("touch irq=%u reads=%u n=%d p1=(%d,%d) p2=(%d,%d) az=%.0f el=%.0f zoom=%.2f pan=(%.0f,%.0f,%.0f)\n",
+                  (unsigned)touchIrqs, (unsigned)touchReads, (int)touchN, (int)touchX, (int)touchY, (int)touch2X,
+                  (int)touch2Y, camAz, camEl, userZoom, userPan.x, userPan.y, userPan.z);
+    Serial.printf("state=%d pts=%u yaw=%.1f pitch=%.1f hz=%.1f bad=%u frame=%ums up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n",
+                  (int)state, (unsigned)nPts, (float)yawDeg, (float)pitchDeg, (float)scanHz, (unsigned)badFrames,
+                  (unsigned)(millis() - t0), axisUp.x, axisUp.y, axisUp.z, axisFwd.x, axisFwd.y, axisFwd.z);
+  }
+}

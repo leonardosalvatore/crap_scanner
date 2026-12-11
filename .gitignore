@@ -1,0 +1,18 @@
+# Waveshare vendor package (demos, LVGL, factory firmware) - kept locally, not versioned
+/vendor/
+
+# Bulky parts of vendored libraries that the sketches don't need
+/libraries/SensorLib/datasheet/
+/libraries/SensorLib/examples/
+
+# Build output
+build/
+*.bin
+*.elf
+*.map
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
