@@ -25,6 +25,8 @@
 //        sensor origin moves through the world; velocity is zeroed whenever the board is still.
 // Serial 'v' = point shape: 2x2 dots, or squares sized to the ray spacing at each point's range
 //        (depth-tested, so near surfaces stay in front). Tune with SPLAT_GAIN / SPLAT_MAX_PX.
+// Serial 'd' = duplicate removal: keep at most one point per VOXEL_MM cell, so sweeping the same
+//        wall again adds nothing. Clears the cloud, since the two modes only compare from empty.
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -52,6 +54,11 @@
 #define SPLAT_MAX_PX 5            // half-extent cap in px; the whole cloud is redrawn every frame
 #define MAXPTS 100000             // ring buffer, 6 B/point in PSRAM
 #define MIN_DIST_MM 30
+// Duplicate removal: the cloud keeps at most one point per voxel, so re-scanning a surface costs
+// nothing. 50 mm is about the ray spacing at 1.4 m, below which the sensor cannot resolve anyway.
+#define VOXEL_MM 50.0f
+#define VHASH_BITS 18             // 262144 slots x 8 B = 2 MB in PSRAM, ~0.38 load at MAXPTS
+#define VHASH_PROBES 8            // linear probing; a crowded run keeps the point rather than drop it
 #define KP 1.0f                   // Mahony gains
 #define KI 0.02f
 #define KP_MOVING 0.05f           // Mahony gain while tracking position and moving: a hand move's
@@ -226,6 +233,9 @@ struct Pt {
   uint8_t refl;     // reflectivity: 16 * log2(signal strength + 1)
 };
 Pt *pts = nullptr;
+uint64_t *vhash = nullptr;         // voxel occupancy, 0 = free, else the voxel's packed key
+volatile uint32_t nDup = 0;        // points suppressed as duplicates, for the ratio in the log
+volatile bool dedup = true;        // serial 'd'
 volatile uint8_t reflLo = 255, reflHi = 0;  // range of refl in the cloud (reflectivity colour scale)
 volatile uint32_t nPts = 0;           // total written; index = n % MAXPTS
 volatile int16_t bbMin[3], bbMax[3];  // cloud bounding box (includes origin)
@@ -264,6 +274,8 @@ uint16_t *zbuf = nullptr;            // view-axis depth per pixel, 2 mm units bi
 
 static void clearCloud() {
   nPts = 0;
+  nDup = 0;
+  if (vhash) memset(vhash, 0, (size_t)(1u << VHASH_BITS) * sizeof(uint64_t));
   sensorPos = sensorVel = v3(0, 0, 0);
   for (int i = 0; i < 3; i++) { bbMin[i] = 0; bbMax[i] = 0; }
   for (int i = 0; i < NCH; i++) liveValid[i] = false;
@@ -300,6 +312,36 @@ static uint32_t sweepAt[NCH];   // when sweepDir was measured (ms)
 
 // Same surface if the range doesn't jump by more than this between neighbouring samples
 static bool sameSurface(V3 a, V3 b, float d) { return len(add(a, mul(b, -1))) < max(60.0f, d * 0.12f); }
+
+// Which voxel a point falls in, packed exactly into 21 bits per axis. floorf, not a cast, or the
+// cell straddling zero would be twice as wide as the rest. World coordinates are clamped to
+// +/-32000 mm, so 21 bits holds any VOXEL_MM down to about 1 mm. Bit 63 marks the slot used, so a
+// zero slot always means free.
+static inline uint64_t voxelKey(V3 p) {
+  int32_t vx = (int32_t)floorf(p.x / VOXEL_MM), vy = (int32_t)floorf(p.y / VOXEL_MM),
+          vz = (int32_t)floorf(p.z / VOXEL_MM);
+  return (1ULL << 63) | ((uint64_t)(vx & 0x1FFFFF) << 42) | ((uint64_t)(vy & 0x1FFFFF) << 21) |
+         (uint64_t)(vz & 0x1FFFFF);
+}
+
+// Claim a point's voxel; true means it was already taken, so this point is a duplicate. Slots hold
+// the whole key rather than a hash of it, so distinct voxels can never be confused for each other
+// and no real point is ever dropped. Only the probe index is hashed.
+static bool voxelTaken(V3 p) {
+  if (!vhash) return false;
+  const uint64_t k = voxelKey(p);
+  uint32_t h = (uint32_t)(k ^ (k >> 32)) * 0x9e3779b1u;
+  h ^= h >> 15;
+  const uint32_t mask = (1u << VHASH_BITS) - 1;
+  uint32_t i = h & mask;
+  for (int n = 0; n < VHASH_PROBES; n++) {
+    uint64_t s = vhash[i];
+    if (s == 0) { vhash[i] = k; return false; }
+    if (s == k) return true;
+    i = (i + 1) & mask;
+  }
+  return false;  // crowded run: keep the point, a stray duplicate beats losing a real one
+}
 
 // Surface normal from two tangents: along the fan (neighbouring channel in this scan) and along the
 // sweep (same channel, earlier scan). Without a usable sweep tangent, assume the surface is tilted
@@ -350,6 +392,12 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   // skip near-duplicates when the device is still
   V3 dlt = add(p, mul(lastAdded[ch], -1));
   if (len(dlt) < max(15.0f, d * 0.01f)) return;
+  // ...and anywhere this voxel was already filled, however long ago or from whichever channel
+  if (dedup) {
+    if (voxelTaken(p)) { nDup = nDup + 1; return; }
+    // one point per voxel, so wrapping would strand voxels whose point had been overwritten
+    if (nPts >= MAXPTS) return;
+  }
   lastAdded[ch] = p;
   int16_t c[3] = {(int16_t)constrain(p.x, -32000.f, 32000.f), (int16_t)constrain(p.y, -32000.f, 32000.f),
                   (int16_t)constrain(p.z, -32000.f, 32000.f)};
@@ -720,6 +768,7 @@ static void renderCloud() {
 
   // splat sizing: world size = range * ray pitch, so the px size needs the point's depth either way
   const bool splat = splatMode && zbuf;
+  const bool dd = dedup;
   const float rayPitch = RAY_PITCH_DEG * DEG_TO_RAD;
   const int YLO = TOP, YHI = H - BOT - 1;
   if (splat) {
@@ -762,7 +811,11 @@ static void renderCloud() {
       p[0] = col; p[1] = col; p[W] = col; p[W + 1] = col;
       continue;
     }
-    int half = (int)(SPLAT_GAIN * 0.5f * sqrtf(d2) * rayPitch * pxScale);
+    // ray spacing sets the gap to close, but dedup puts the samples on a voxel grid, so close in
+    // the splat must still cover a whole cell or near surfaces break up into a lattice
+    float wsz = sqrtf(d2) * rayPitch;
+    if (dd) wsz = max(wsz, VOXEL_MM);
+    int half = (int)(SPLAT_GAIN * 0.5f * wsz * pxScale);
     half = constrain(half, 1, SPLAT_MAX_PX);
     // cull on the splat's extent, not its centre, so edge points still cover the border
     if (sx + half < 0 || sx - half >= W || sy + half < YLO || sy - half > YHI) continue;
@@ -945,6 +998,7 @@ void setup() {
 
   pts = (Pt *)ps_malloc(MAXPTS * sizeof(Pt));
   zbuf = (uint16_t *)ps_malloc((size_t)W * H * sizeof(uint16_t));  // splats fall back to dots without it
+  vhash = (uint64_t *)ps_calloc((size_t)1u << VHASH_BITS, sizeof(uint64_t));  // no dedup without it
   for (int i = 0; i < 256; i++) nlut[i] = surfColor(decNormal(i));
   for (int i = 0; i < DLUT_N; i++) dlut[i] = hsv565(distHue(sqrtf((float)i / (DLUT_N - 1))), 0.9f, 1.0f);
 
@@ -992,6 +1046,8 @@ void setup() {
   }
 
   xTaskCreatePinnedToCore(sensorTask, "sensors", 8192, nullptr, 3, nullptr, 0);
+  Serial.printf("psram: pts=%d zbuf=%d vhash=%d (dedup %s), free=%u\n", pts != nullptr, zbuf != nullptr,
+                vhash != nullptr, vhash ? "on" : "UNAVAILABLE", (unsigned)ESP.getFreePsram());
   Serial.printf("NOVA20 3D start. cal=%d fwd=%d up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n", calValid, fwdValid,
                 axisUp.x, axisUp.y, axisUp.z, axisFwd.x, axisFwd.y, axisFwd.z);
 }
@@ -1069,8 +1125,10 @@ static void handleSerial() {
     else if (c == 'c') clearReq = true;
     else if (c == 'm') colorMode = (ColorMode)((colorMode + 1) % 3);
     else if (c == 'v') splatMode = !splatMode;
+    else if (c == 'd') { dedup = !dedup; clearReq = true; }  // comparable only from a fresh cloud
     else continue;
-    Serial.printf("CMD %c track=%d log=%d splat=%d\n", c, (int)trackPos, (int)imuLog, (int)splatMode);
+    Serial.printf("CMD %c track=%d log=%d splat=%d dedup=%d\n", c, (int)trackPos, (int)imuLog,
+                  (int)splatMode, (int)dedup);
   }
 }
 
@@ -1093,6 +1151,12 @@ void loop() {
     Serial.printf("touch irq=%u reads=%u n=%d p1=(%d,%d) p2=(%d,%d) az=%.0f el=%.0f zoom=%.2f pan=(%.0f,%.0f,%.0f)\n",
                   (unsigned)touchIrqs, (unsigned)touchReads, (int)touchN, (int)touchX, (int)touchY, (int)touch2X,
                   (int)touch2Y, camAz, camEl, userZoom, userPan.x, userPan.y, userPan.z);
+    {
+      uint32_t kept = nPts, dup = nDup, seen = kept + dup;
+      Serial.printf("dedup=%d voxel=%.0fmm kept=%u dropped=%u of %u (%.0f%% dropped)\n", (int)dedup,
+                    VOXEL_MM, (unsigned)kept, (unsigned)dup, (unsigned)seen,
+                    seen ? 100.0f * dup / seen : 0.0f);
+    }
     Serial.printf("state=%d pts=%u yaw=%.1f pitch=%.1f hz=%.1f bad=%u frame=%ums up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n",
                   (int)state, (unsigned)nPts, (float)yawDeg, (float)pitchDeg, (float)scanHz, (unsigned)badFrames,
                   (unsigned)(millis() - t0), axisUp.x, axisUp.y, axisUp.z, axisFwd.x, axisFwd.y, axisFwd.z);
