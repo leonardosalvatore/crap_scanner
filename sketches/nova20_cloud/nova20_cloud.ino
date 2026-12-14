@@ -23,6 +23,8 @@
 //        (normal estimated at capture from neighbouring rays), or reflectivity (signal strength).
 // Serial 't' = position tracking (experimental): the accelerometer is double-integrated so the
 //        sensor origin moves through the world; velocity is zeroed whenever the board is still.
+// Serial 'v' = point shape: 2x2 dots, or squares sized to the ray spacing at each point's range
+//        (depth-tested, so near surfaces stay in front). Tune with SPLAT_GAIN / SPLAT_MAX_PX.
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -44,7 +46,10 @@
 #define LIDAR_FWD_MM 60.0f        // NOVA20 optical centre relative to the IMU (board centre):
 #define LIDAR_DOWN_MM 20.0f       //   forward along the beam, below (away from the screen), and left
 #define LIDAR_LEFT_MM 20.0f       //   (looking at the screen, LiDAR edge pointing away from you)
-#define COLOR_RANGE_MM 1000.0f    // point colour: full rainbow, red at the LiDAR .. violet at this distance and beyond
+#define COLOR_RANGE_MM 2000.0f    // point colour: full rainbow, red at the LiDAR .. violet at this distance and beyond
+#define RAY_PITCH_DEG (40.0f / 19.0f)  // angle between adjacent fan channels (see onLidarFrame)
+#define SPLAT_GAIN 1.0f           // splat size vs. the ray spacing at that range: 1 = just closes the gap
+#define SPLAT_MAX_PX 5            // half-extent cap in px; the whole cloud is redrawn every frame
 #define MAXPTS 100000             // ring buffer, 6 B/point in PSRAM
 #define MIN_DIST_MM 30
 #define KP 1.0f                   // Mahony gains
@@ -250,6 +255,12 @@ V3 gravWorld = {0, 0, 1};            // measured gravity in world frame (g), ref
 volatile bool posStill = true;
 volatile bool imuLog = false;        // serial 'l': per-sample tracking log ("I ..." lines)
 volatile bool zeroPosReq = false;    // serial 'z': zero position + velocity, keep the cloud
+// Serial 'v': draw each point as a square sized to the ray spacing at its range instead of a 2x2 dot.
+// The fan diverges, so samples on a surface sit RAY_PITCH_DEG * range apart: a splat that closes
+// that gap grows with range, which perspective then cancels back to a near-constant size on screen.
+// Overlapping splats need a depth test, otherwise a far surface drawn later paints over a near one.
+volatile bool splatMode = true;
+uint16_t *zbuf = nullptr;            // view-axis depth per pixel, 2 mm units biased by 32768
 
 static void clearCloud() {
   nPts = 0;
@@ -707,12 +718,24 @@ static void renderCloud() {
   }
   const ColorMode cm = colorMode;
 
+  // splat sizing: world size = range * ray pitch, so the px size needs the point's depth either way
+  const bool splat = splatMode && zbuf;
+  const float rayPitch = RAY_PITCH_DEG * DEG_TO_RAD;
+  const int YLO = TOP, YHI = H - BOT - 1;
+  if (splat) {
+    for (int py = YLO; py <= YHI; py++) memset(zbuf + py * W, 0xFF, W * sizeof(uint16_t));
+  }
+  // orthographic view-axis depth: dot(p - pivot, f)
+  const float f0 = -dot(pivot, f);
+
   uint32_t n = nPts, cnt = min<uint32_t>(n, MAXPTS);
   for (uint32_t i = 0; i < cnt; i++) {
     const Pt &q = pts[i];
     float x = q.x, y = q.y, z = q.z;
     float dx = x - sp.x, dy = y - sp.y, dz = z - sp.z;
+    float d2 = dx * dx + dy * dy + dz * dz;
     int sx, sy;
+    float pxScale, depth;  // px per mm at this point, and mm along the view axis
     if (followSensor) {
       x = dx; y = dy; z = dz;
       float zc = f.x * x + f.y * y + f.z * z;
@@ -720,20 +743,37 @@ static void renderCloud() {
       float k = fp / zc;
       sx = (int)(cx + (r.x * x + r.y * y + r.z * z) * k);
       sy = (int)(cy - (u.x * x + u.y * y + u.z * z) * k);
+      pxScale = k; depth = zc;
     } else {
       sx = (int)(rx * x + ry * y + rz * z + r0);
       sy = (int)(u0 - (ux * x + uy * y + uz * z));
+      pxScale = s; depth = f.x * x + f.y * y + f.z * z + f0;
     }
-    if (sx < 0 || sx >= W - 1 || sy < TOP || sy >= H - BOT - 1) continue;
     uint16_t col;
     if (cm == CM_SURF) col = nlut[q.nrm];
     else if (cm == CM_REFL) col = rlut[q.refl];
     else {
-      int li = (int)((dx * dx + dy * dy + dz * dz) * d2k);
+      int li = (int)(d2 * d2k);
       col = dlut[li < DLUT_N ? li : DLUT_N - 1];
     }
-    uint16_t *p = fb + sy * W + sx;
-    p[0] = col; p[1] = col; p[W] = col; p[W + 1] = col;
+    if (!splat) {
+      if (sx < 0 || sx >= W - 1 || sy < YLO || sy >= YHI) continue;
+      uint16_t *p = fb + sy * W + sx;
+      p[0] = col; p[1] = col; p[W] = col; p[W + 1] = col;
+      continue;
+    }
+    int half = (int)(SPLAT_GAIN * 0.5f * sqrtf(d2) * rayPitch * pxScale);
+    half = constrain(half, 1, SPLAT_MAX_PX);
+    // cull on the splat's extent, not its centre, so edge points still cover the border
+    if (sx + half < 0 || sx - half >= W || sy + half < YLO || sy - half > YHI) continue;
+    int x0 = max(sx - half, 0), x1 = min(sx + half, W - 1);
+    int y0 = max(sy - half, YLO), y1 = min(sy + half, YHI);
+    uint16_t zq = (uint16_t)constrain(depth * 0.5f + 32768.0f, 0.0f, 65535.0f);
+    for (int py = y0; py <= y1; py++) {
+      uint16_t *row = fb + py * W, *zr = zbuf + py * W;
+      for (int px = x0; px <= x1; px++)
+        if (zq < zr[px]) { zr[px] = zq; row[px] = col; }
+    }
   }
 
   // returns false if the point is behind the camera (sensor view)
@@ -904,6 +944,7 @@ void setup() {
   gpio_pullup_en((gpio_num_t)LIDAR_RX);
 
   pts = (Pt *)ps_malloc(MAXPTS * sizeof(Pt));
+  zbuf = (uint16_t *)ps_malloc((size_t)W * H * sizeof(uint16_t));  // splats fall back to dots without it
   for (int i = 0; i < 256; i++) nlut[i] = surfColor(decNormal(i));
   for (int i = 0; i < DLUT_N; i++) dlut[i] = hsv565(distHue(sqrtf((float)i / (DLUT_N - 1))), 0.9f, 1.0f);
 
@@ -1017,7 +1058,8 @@ static void handleGestures() {
   prevDown = down;
 }
 
-// Serial commands: t = toggle position tracking, z = zero position, l = toggle "I" log, c = clear cloud
+// Serial commands: t = toggle position tracking, z = zero position, l = toggle "I" log, c = clear cloud,
+// m = cycle colour mode, v = toggle range-sized splats
 static void handleSerial() {
   while (Serial.available()) {
     char c = Serial.read();
@@ -1026,8 +1068,9 @@ static void handleSerial() {
     else if (c == 'l') imuLog = !imuLog;
     else if (c == 'c') clearReq = true;
     else if (c == 'm') colorMode = (ColorMode)((colorMode + 1) % 3);
+    else if (c == 'v') splatMode = !splatMode;
     else continue;
-    Serial.printf("CMD %c track=%d log=%d\n", c, (int)trackPos, (int)imuLog);
+    Serial.printf("CMD %c track=%d log=%d splat=%d\n", c, (int)trackPos, (int)imuLog, (int)splatMode);
   }
 }
 

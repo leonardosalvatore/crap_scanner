@@ -69,18 +69,27 @@ The repository layout is:
 ```
 sketches/     one folder per Arduino sketch
 libraries/    the libraries the sketches need (vendored, nothing else to install)
+flash.sh      build and upload a sketch
 ```
 
-Every sketch is built with the same board settings and the bundled libraries. To save typing:
+Every sketch is built with the same board settings and the bundled libraries, so `flash.sh`
+has them baked in. It also finds the board's port by itself, and falls back to the `arduino-cli`
+bundled with the Arduino IDE or App Lab when there is none on your `PATH`:
+
+```bash
+./flash.sh                     # compile + upload nova20_cloud
+./flash.sh nova20_diag         # ... a different sketch
+./flash.sh -m nova20_diag      # ... and open the serial monitor afterwards
+./flash.sh -c                  # compile only, don't touch the board
+./flash.sh -p /dev/ttyACM0     # force the port instead of detecting it
+```
+
+The equivalent by hand, if you'd rather not use the script:
 
 ```bash
 FQBN=esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=default_8MB
 arduino-cli board list          # find the port; the examples below use /dev/ttyACM0
-```
 
-Build, flash and open the serial monitor for any sketch like this:
-
-```bash
 arduino-cli compile --fqbn $FQBN --libraries libraries sketches/<name>
 arduino-cli upload  --fqbn $FQBN -p /dev/ttyACM0 sketches/<name>
 arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200
@@ -143,7 +152,7 @@ pointing away from you.
 | `LIDAR_LEFT_MM` | `20` | ...this far to the **left**. Use a negative value if it sits to the right |
 | `FAN_HORIZONTAL` | `1` | `1` if the 20-ray fan spreads left/right with the board flat, `0` if it spreads up/down |
 | `FAN_CH19_POSITIVE` | `1` | Side channel 19 is on: `1` = right (horizontal fan) or towards the screen (vertical fan) |
-| `COLOR_RANGE_MM` | `1000` | Distance at which the point colour reaches violet (see step 8) |
+| `COLOR_RANGE_MM` | `2000` | Distance at which the point colour reaches violet (see step 8) |
 
 Why the offsets matter: the board rotates around the IMU, not around the LiDAR. Each ray
 starts at the IMU position plus the offset, rotated by the current orientation. If the offsets
@@ -154,11 +163,12 @@ are wrong, the walls smear when you tilt the board.
 ## 6. Build and flash the scanner
 
 ```bash
-arduino-cli compile --fqbn $FQBN --libraries libraries sketches/nova20_cloud
-arduino-cli upload  --fqbn $FQBN -p /dev/ttyACM0 sketches/nova20_cloud
+./flash.sh nova20_cloud
 ```
 
-If the upload can't connect, hold **BOOT**, tap **RST**, release BOOT, and upload again.
+If the upload can't connect, hold **BOOT**, tap **RST**, release BOOT, and upload again. A board
+held in bootloader mode reports no board type, so port detection can't see it: pass the port
+yourself with `./flash.sh -p /dev/ttyACM0`.
 
 ---
 
@@ -186,8 +196,8 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 
 - **Point colour** has three modes, switched with the colour button. The legend at the bottom
   always shows the current scale.
-  - **DIST:** distance from the LiDAR's current position, as a full rainbow over the first
-    metre: red right at the sensor, then orange, yellow, green and blue, and violet at 1 m and
+  - **DIST:** distance from the LiDAR's current position, as a full rainbow over the first two
+    metres: red right at the sensor, then orange, yellow, green and blue, and violet at 2 m and
     beyond. `COLOR_RANGE_MM` changes the range. Colours update as you move.
   - **SURF:** which way each surface faces. Floors and tabletops are white, ceilings grey, and
     walls take a colour from the compass direction they face, so each wall of a room gets its
