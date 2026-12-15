@@ -79,6 +79,8 @@ func next() -> Dictionary:
 func _decode(type: int, b: PackedByteArray) -> Dictionary:
 	match type:
 		HELLO:
+			# Protocol 1 had one voxel size at every distance, which is the same as a single level.
+			var graded := b[0] >= 2 and b.size() >= 13
 			return {
 				"type": HELLO,
 				"proto": b[0],
@@ -86,6 +88,8 @@ func _decode(type: int, b: PackedByteArray) -> Dictionary:
 				"voxel_mm": b.decode_u16(2),
 				"capacity": b.decode_u32(4),
 				"retain_sec": b.decode_u16(8),
+				"voxel_near_mm": b.decode_u16(10) if graded else 0,
+				"voxel_levels": b[12] if graded else 1,
 			}
 		POINTS:
 			return {
@@ -113,6 +117,15 @@ func _decode(type: int, b: PackedByteArray) -> Dictionary:
 static func _unit(b: PackedByteArray, at: int) -> Vector3:
 	const S := 1.0 / 32767.0
 	return Vector3(b.decode_s16(at), b.decode_s16(at + 2), b.decode_s16(at + 4)) * S
+
+
+# Voxel size for a point at this range: smallest up to near, doubling with every doubling of the
+# range after that. Mirror of voxelSize in the firmware; any unit, as long as it is the same one.
+static func voxel_at(distance: float, smallest: float, near: float, levels: int) -> float:
+	var l := 0
+	while l < levels - 1 and distance > near * (1 << l):
+		l += 1
+	return smallest * (1 << l)
 
 
 # The scanner's world is millimetres with Z up and +Y along the heading it was calibrated to.

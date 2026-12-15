@@ -1,33 +1,22 @@
-// The three colour modes of cloud.gd, worked out per pixel so that switching costs nothing.
-// UV.x is the average capture distance in metres, UV.y the average reflectivity.
+// Colours are worked out per pixel, so switching colour mode costs nothing.
+// UV = capture distance, signal (0..1). UV2 = size, coverage. See SurfaceGrid.build.
 shader_type spatial;
 render_mode cull_disabled;
 
-uniform int mode = 0;
-uniform float range_m = 2.0;
-uniform float refl_lo = 0.0;
-uniform float refl_hi = 1.0;
+#include "colour.gdshaderinc"
+
+uniform float brightness = 1.0;  // turned down under the net so that the lines stand out
 
 varying vec3 world_n;
-
-vec3 hsv(float h, float s, float v) {
-	vec3 k = abs(fract(vec3(h) + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
-	return v * mix(vec3(1.0), clamp(k - 1.0, 0.0, 1.0), s);
-}
+varying float height;
 
 void vertex() {
 	world_n = NORMAL;  // the meshes are never moved, so model space is world space
+	height = VERTEX.y;
 }
 
 void fragment() {
-	if (mode == 1) {
-		vec3 n = normalize(world_n);
-		float value = n.y < 0.0 ? 1.0 + 0.5 * n.y : 1.0;
-		ALBEDO = hsv(fract(atan(-n.z, n.x) / TAU + 1.0), clamp((length(n.xz) - 0.15) * 1.5, 0.0, 1.0), value);
-	} else if (mode == 2) {
-		ALBEDO = vec3(0.2 + 0.8 * clamp((UV.y - refl_lo) / (refl_hi - refl_lo), 0.0, 1.0));
-	} else {
-		ALBEDO = hsv(clamp(UV.x / range_m, 0.0, 1.0) * 0.75, 0.9, 1.0);
-	}
+	ALBEDO = colour_of(height, UV.x, UV.y * 255.0, UV2.y, normalize(world_n))
+		* contour(UV.x, fwidth(UV.x)) * brightness;
 	ROUGHNESS = 0.9;
 }

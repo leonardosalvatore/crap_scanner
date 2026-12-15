@@ -3,30 +3,41 @@
 # The scanner only keeps a rolling window of points, so everything that has ever arrived is kept
 # here instead: the device forgets, the viewer remembers. Instances are written as points arrive
 # and visible_instance_count is walked forward, so a normal frame touches only the new points.
-# Switching colour mode is the one operation that rewrites every instance.
+# Colours are worked out by the shaders from what each point carries, so changing the mode or its
+# scale rewrites nothing.
 extends MultiMeshInstance3D
 
 const MAX_POINTS := 400000
 
 enum Render { DOTS, VOXELS, SURFACE }
-enum Colour { DISTANCE, SURFACE, REFLECTIVITY }
+enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE }  # as in palette.gdshaderinc
 
-# Matches COLOR_RANGE_MM in the firmware: red at the sensor, violet at 2 m and beyond.
-const COLOUR_RANGE_M := 2.0
-const DOT_SIZE_PX := 3.0
+const FIT_MS := 1000  # how often the colour scales are fitted to the scan
+const FIT_SAMPLES := 2000
+const FIT_EASE_S := 0.7
+const FULL_PASSES := 3.0  # scanned this many times over counts as fully covered
+const PASS_POINTS := 4  # a patch two voxels wide holds about this many after one pass
 
-var render_mode := Render.VOXELS
-var colour_mode := Colour.DISTANCE
+var render_mode := Render.SURFACE
+var colour_mode := Colour.HEIGHT
 var count := 0
 var dropped := 0  # points the scanner deleted before it managed to send them
 
-var _voxel_m := 0.05
+var _voxel_m := 0.05  # the smallest voxel; they grow with distance, see NovaProtocol.voxel_at
+var _near_m := 0.0
+var _levels := 1
 var _pos := PackedVector3Array()
 var _nrm := PackedVector3Array()
 var _range := PackedFloat32Array()  # distance from the sensor when captured, metres
 var _refl := PackedByteArray()
-var _refl_lo := 255
-var _refl_hi := 0
+var _patches := {}  # (patch, voxel size) -> the points in it, until it counts as covered
+var _scales := {}  # Colour -> Vector2, the values at the ends of its scale
+var _shown := {}  # the same on their way there, so that colours glide rather than jump
+var _refl_per_octave := 0.0
+var _fit_at := 0
+var _fit_count := -1
+var _dots_mat := ShaderMaterial.new()
+var _voxels_mat := ShaderMaterial.new()
 var _mm: MultiMesh
 var _surface := preload("res://scripts/surface.gd").new()
 var _surfaced := 0  # points handed to the surface so far; it is only fed while it is shown
@@ -36,6 +47,7 @@ func _ready() -> void:
 	_mm = MultiMesh.new()
 	_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_mm.use_colors = true
+	_mm.use_custom_data = true
 	_mm.instance_count = MAX_POINTS
 	_mm.visible_instance_count = 0
 	# A fixed, generous bound: recomputing it from 400k instances every frame would cost more
@@ -47,15 +59,21 @@ func _ready() -> void:
 	_range.resize(MAX_POINTS)
 	_refl.resize(MAX_POINTS)
 	add_child(_surface)
-	_surface.reset(_voxel_m)
-	_update_surface_colour()
+	_surface.reset(voxel_size())
+	_dots_mat.shader = preload("res://scripts/dots.gdshader")
+	_voxels_mat.shader = preload("res://scripts/voxels.gdshader")
+	_reset_scales()
 	_apply_render_mode()
 
 
-func configure(voxel_mm: int) -> void:
+func configure(voxel_mm: int, near_mm := 0, levels := 1) -> void:
 	if voxel_mm > 0:
 		_voxel_m = voxel_mm * 0.001
-		_surface.reset(_voxel_m)
+		_near_m = near_mm * 0.001
+		_levels = levels
+		for i in count:
+			_mm.set_instance_transform(i, _instance_xform(i))
+		_surface.reset(voxel_size())
 		_surfaced = 0
 		_feed_surface()
 		_apply_render_mode()
@@ -64,10 +82,10 @@ func configure(voxel_mm: int) -> void:
 func clear() -> void:
 	count = 0
 	dropped = 0
-	_refl_lo = 255
-	_refl_hi = 0
+	_patches.clear()
+	_reset_scales()
 	_mm.visible_instance_count = 0
-	_surface.reset(_voxel_m)
+	_surface.reset(voxel_size())
 	_surfaced = 0
 
 
@@ -79,7 +97,6 @@ func is_full() -> bool:
 # colouring: the firmware recolours the whole cloud as the sensor moves, which is far too much
 # work per frame here, so each point keeps the range it was captured at.
 func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3) -> void:
-	var rescale := false
 	for i in n:
 		if count >= MAX_POINTS:
 			break
@@ -94,23 +111,12 @@ func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3) -> void:
 		_nrm[idx] = NovaProtocol.dir_to_godot(NovaProtocol.decode_normal(nb))
 		_range[idx] = p.distance_to(sensor_pos)
 		_refl[idx] = rf
-		if rf < _refl_lo:
-			_refl_lo = rf
-			rescale = true
-		if rf > _refl_hi:
-			_refl_hi = rf
-			rescale = true
 		count += 1
-		_mm.set_instance_transform(idx, Transform3D(Basis(), p))
-		_mm.set_instance_color(idx, _instance_colour(idx))
+		_mm.set_instance_transform(idx, _instance_xform(idx))
+		_mm.set_instance_color(idx, _as_colour(_nrm[idx]))
+		_cover(idx)
 	_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
 	_feed_surface()
-	if rescale:
-		_update_surface_colour()
-	# The grey ramp is stretched over the reflectivity actually seen, so a new extreme restates
-	# every colour. Only matters in that one mode.
-	if rescale and colour_mode == Colour.REFLECTIVITY:
-		_recolour()
 
 
 func set_render_mode(mode: Render) -> void:
@@ -121,67 +127,168 @@ func set_render_mode(mode: Render) -> void:
 	_feed_surface()
 
 
+func show_net(on: bool) -> void:
+	_surface.show_net(on)
+
+
 func set_colour_mode(mode: Colour) -> void:
 	if mode == colour_mode:
 		return
 	colour_mode = mode
-	_update_surface_colour()
-	_recolour()
+	_update_colour()
 
 
-func _recolour() -> void:
-	for i in count:
-		_mm.set_instance_color(i, _instance_colour(i))
+static func _as_colour(n: Vector3) -> Color:
+	return Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5)
 
 
-func _instance_colour(i: int) -> Color:
+func _set_custom(i: int, coverage: float) -> void:
+	_mm.set_instance_custom_data(i, Color(_range[i], _refl[i], coverage))
+
+
+# Counts the point in with the others around it, and tells them all how well covered they are now.
+func _cover(i: int) -> void:
+	var size := _point_size(i)
+	var at := Vector3i((_pos[i] / (size * 2)).floor())
+	var id := Vector4i(at.x, at.y, at.z, roundi(size * 1000))
+	if not _patches.has(id):
+		_patches[id] = PackedInt32Array()
+	var patch: PackedInt32Array = _patches[id]
+	if patch.size() >= FULL_PASSES * PASS_POINTS:
+		_set_custom(i, FULL_PASSES)
+		return
+	patch.append(i)
+	_patches[id] = patch
+	for k in patch:
+		_set_custom(k, float(patch.size()) / PASS_POINTS)
+
+
+func _reset_scales() -> void:
+	_scales = {
+		Colour.HEIGHT: Vector2(-1, 1),
+		Colour.DISTANCE: Vector2(0, 3),
+		Colour.SURFACE: Vector2(0, 1),
+		Colour.REFLECTIVITY: Vector2(0, 255),
+		Colour.COVERAGE: Vector2(0, FULL_PASSES),
+	}
+	_shown = _scales.duplicate()
+	_refl_per_octave = 0.0
+	_fit_count = -1
+	_update_colour()
+
+
+func _process(delta: float) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _fit_at > FIT_MS and count != _fit_count and count > 100:
+		_fit_at = now
+		_fit_count = count
+		_fit_scales()
+	var to: Vector2 = _scales[colour_mode]
+	var at: Vector2 = _shown[colour_mode]
+	if not at.is_equal_approx(to):
+		_shown[colour_mode] = at.lerp(to, 1.0 - exp(-delta / FIT_EASE_S)) if at.distance_to(to) > 0.002 else to
+		_update_colour()
+
+
+# Stretches each scale over what has been scanned, leaving out the odd extreme point.
+func _fit_scales() -> void:
+	var height := PackedFloat32Array()
+	var dist := PackedFloat32Array()
+	var octave := PackedFloat32Array()
+	var refl := PackedFloat32Array()
+	for i in range(0, count, ceili(float(count) / FIT_SAMPLES)):
+		height.append(_pos[i].y)
+		dist.append(_range[i])
+		octave.append(log(maxf(_range[i], 0.05)) / log(2.0))
+		refl.append(_refl[i])
+	# Far surfaces return less light. How much less is read off the scan: the slope of the signal
+	# over the distance, if the distances differ enough to tell. It can only fall.
+	var n := octave.size()
+	var mx := 0.0
+	var my := 0.0
+	for i in n:
+		mx += octave[i] / n
+		my += refl[i] / n
+	var xx := 0.0
+	var xy := 0.0
+	for i in n:
+		xx += (octave[i] - mx) * (octave[i] - mx) / n
+		xy += (octave[i] - mx) * (refl[i] - my) / n
+	_refl_per_octave = clampf(xy / xx, -40.0, 0.0) if xx > 0.05 else 0.0
+	for i in n:
+		refl[i] -= _refl_per_octave * octave[i]
+
+	_scales[Colour.HEIGHT] = _ends(height, 0.01, 0.99, 0.3)
+	_scales[Colour.DISTANCE] = Vector2(0, maxf(_ends(dist, 0.0, 0.98, 0.0).y, 0.5))
+	_scales[Colour.REFLECTIVITY] = _ends(refl, 0.02, 0.98, 16.0)
+	_update_colour()
+
+
+# The values that the given shares of the points lie below, at least this far apart.
+static func _ends(v: PackedFloat32Array, low: float, high: float, apart: float) -> Vector2:
+	v.sort()
+	var a := v[int((v.size() - 1) * low)]
+	var b := v[int((v.size() - 1) * high)]
+	var more := maxf(apart - (b - a), 0.0) / 2
+	return Vector2(a - more, b + more)
+
+
+func _update_colour() -> void:
+	var ends: Vector2 = _shown[colour_mode]
+	for mat: ShaderMaterial in [_dots_mat, _voxels_mat] + _surface.materials():
+		mat.set_shader_parameter("mode", colour_mode)
+		mat.set_shader_parameter("lo", ends.x)
+		mat.set_shader_parameter("hi", ends.y)
+		mat.set_shader_parameter("refl_per_octave", _refl_per_octave)
+
+
+# What to write at the two ends of the colour strip, or a single line if the mode has no scale.
+func legend() -> PackedStringArray:
+	var ends: Vector2 = _shown[colour_mode]
 	match colour_mode:
-		Colour.SURFACE:
-			return _surface_colour(_nrm[i])
+		Colour.HEIGHT:
+			return ["floor", "%.1f m" % (ends.y - ends.x)]
+		Colour.DISTANCE:
+			return ["scanner", "%.1f m" % ends.y]
 		Colour.REFLECTIVITY:
-			var hi := maxi(_refl_hi, _refl_lo + 1)
-			var t := clampf(float(_refl[i] - _refl_lo) / float(hi - _refl_lo), 0.0, 1.0)
-			var g := 0.2 + t * 0.8
-			return Color(g, g, g)
-		_:
-			var t := clampf(_range[i] / COLOUR_RANGE_M, 0.0, 1.0)
-			return Color.from_hsv(t * 270.0 / 360.0, 0.9, 1.0)
+			return ["dark", "bright"]
+		Colour.COVERAGE:
+			return ["scan again", "done"]
+	return ["white floor, grey ceiling, walls by direction"]
 
 
-# Same reading as the device's SURF mode: floors white, ceilings grey, walls coloured by the
-# compass direction they face.
-static func _surface_colour(n: Vector3) -> Color:
-	var horiz := Vector2(n.x, n.z).length()
-	var hue := rad_to_deg(atan2(-n.z, n.x))
-	if hue < 0.0:
-		hue += 360.0
-	var value := 1.0 + 0.5 * n.y if n.y < 0.0 else 1.0
-	return Color.from_hsv(hue / 360.0, clampf((horiz - 0.15) * 1.5, 0.0, 1.0), value)
+func _point_size(i: int) -> float:
+	return NovaProtocol.voxel_at(_range[i], _voxel_m, _near_m, _levels)
+
+
+# The voxel mesh is a unit cube, so the scale is the voxel's size.
+func _instance_xform(i: int) -> Transform3D:
+	return Transform3D(Basis.from_scale(Vector3.ONE * _point_size(i)), _pos[i])
 
 
 func _feed_surface() -> void:
 	if render_mode != Render.SURFACE or _surfaced == count:
 		return
+	var sizes := PackedFloat32Array()
+	for i in range(_surfaced, count):
+		sizes.append(_point_size(i))
 	_surface.add(_pos.slice(_surfaced, count), _nrm.slice(_surfaced, count),
-		_range.slice(_surfaced, count), _refl.slice(_surfaced, count))
+		_range.slice(_surfaced, count), _refl.slice(_surfaced, count), sizes)
 	_surfaced = count
 
 
-func _update_surface_colour() -> void:
-	_surface.set_colour(colour_mode, COLOUR_RANGE_M, _refl_lo, _refl_hi)
-
-
-# The cloud so far, for the shape finder.
-func points() -> PackedVector3Array:
-	return _pos.slice(0, count)
-
-
-func normals() -> PackedVector3Array:
-	return _nrm.slice(0, count)
-
-
+# The one cell size the surface works at. The smallest voxels are close to the sensor's noise, so
+# with several sizes it uses the second and averages the smallest ones.
 func voxel_size() -> float:
-	return _voxel_m
+	return _voxel_m * 2 if _levels > 1 else _voxel_m
+
+
+func point(i: int) -> Vector3:
+	return _pos[i]
+
+
+func normal(i: int) -> Vector3:
+	return _nrm[i]
 
 
 func is_building() -> bool:
@@ -191,17 +298,12 @@ func is_building() -> bool:
 func _apply_render_mode() -> void:
 	_surface.visible = render_mode == Render.SURFACE
 	_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	match render_mode:
-		Render.DOTS:
-			# PointMesh draws one screen-space point per instance, sized in pixels.
-			_mm.mesh = PointMesh.new()
-			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			mat.use_point_size = true
-			mat.point_size = DOT_SIZE_PX
-		Render.VOXELS:
-			var box := BoxMesh.new()
-			box.size = Vector3.ONE * _voxel_m
-			_mm.mesh = box
-	material_override = mat
+	if render_mode == Render.DOTS:
+		# PointMesh draws one screen-space point per instance, sized in pixels.
+		_mm.mesh = PointMesh.new()
+		material_override = _dots_mat
+	elif render_mode == Render.VOXELS:
+		var box := BoxMesh.new()
+		box.size = Vector3.ONE
+		_mm.mesh = box
+		material_override = _voxels_mat

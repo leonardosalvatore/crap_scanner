@@ -3,6 +3,7 @@
 #
 #   ./run.sh      run the viewer
 #   ./run.sh -e   open the project in the Godot editor instead
+#   ./run.sh --sim   play a simulated scan, no scanner needed
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -11,5 +12,8 @@ cd "$(dirname "$0")"
 
 if [ "${1:-}" = "-e" ]; then
   exec ./godot -e --path src
+fi
+if [ "${1:-}" = "--sim" ]; then
+  exec ./godot --path src -s tests/demo.gd
 fi
 exec ./godot --path src

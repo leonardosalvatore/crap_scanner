@@ -7,16 +7,19 @@ extends Node3D
 const SLICE := 1000  # points added between looks at the queue
 const LIVE_MS := 200  # how often changed chunks are redrawn while keeping up with the scanner
 const BACKLOG_MS := 1500  # ... and while working through a backlog, where redrawing costs more
-const MESHES_PER_FRAME := 24
+const PATCHES := Vector3i.MAX  # stands in for a chunk key: the patches are one mesh for everything
 
 const SHADER := preload("res://scripts/surface.gdshader")
+const NET_SHADER := preload("res://scripts/net.gdshader")
+const DIMMED := 0.5  # the surface's brightness under the net
 
 var _thread := Thread.new()
 var _wake := Semaphore.new()
 var _mutex := Mutex.new()
 # Shared with the worker, under _mutex
-var _jobs: Array[Array] = []  # [epoch, pos, nrm, range, refl]
-var _done: Array[Array] = []  # [epoch, chunk key, mesh arrays]
+var _jobs: Array[Array] = []  # [epoch, pos, nrm, range, refl, voxel size]
+# One entry per redraw, each a list of [epoch, chunk key, what SurfaceGrid.build returned]
+var _done: Array[Array] = []
 var _epoch := 0  # goes up on every reset, so work for a dropped cloud is ignored
 var _voxel := 0.05
 var _quit := false
@@ -24,10 +27,18 @@ var _busy := false
 
 var _meshes := {}  # chunk key -> MeshInstance3D
 var _mat := ShaderMaterial.new()
+var _net_mat := ShaderMaterial.new()
+var _net := true
+
+
+# Before _ready, so that cloud.gd can set the colours up first.
+func _init() -> void:
+	_mat.shader = SHADER
+	_net_mat.shader = NET_SHADER
 
 
 func _ready() -> void:
-	_mat.shader = SHADER
+	show_net(_net)
 	_thread.start(_work)
 
 
@@ -52,9 +63,9 @@ func reset(voxel_m: float) -> void:
 
 
 func add(pos: PackedVector3Array, nrm: PackedVector3Array, dist: PackedFloat32Array,
-		refl: PackedByteArray) -> void:
+		refl: PackedByteArray, sizes: PackedFloat32Array) -> void:
 	_mutex.lock()
-	_jobs.append([_epoch, pos, nrm, dist, refl])
+	_jobs.append([_epoch, pos, nrm, dist, refl, sizes])
 	_busy = true
 	_mutex.unlock()
 	_wake.post()
@@ -67,17 +78,22 @@ func is_busy() -> bool:
 	return b
 
 
-func set_colour(mode: int, range_m: float, refl_lo: int, refl_hi: int) -> void:
-	_mat.set_shader_parameter("mode", mode)
-	_mat.set_shader_parameter("range_m", range_m)
-	_mat.set_shader_parameter("refl_lo", refl_lo / 255.0)
-	_mat.set_shader_parameter("refl_hi", maxi(refl_hi, refl_lo + 1) / 255.0)
+func materials() -> Array[ShaderMaterial]:
+	return [_mat, _net_mat]
+
+
+# The grid lines over the surface. Each chunk's node carries its lines as a child node.
+func show_net(on: bool) -> void:
+	_net = on
+	_mat.set_shader_parameter("brightness", DIMMED if on else 1.0)
+	for m: Node in _meshes.values():
+		m.get_child(0).visible = on
 
 
 func _process(_delta: float) -> void:
 	_mutex.lock()
-	var ready := _done.slice(0, MESHES_PER_FRAME)
-	_done = _done.slice(MESHES_PER_FRAME)
+	# A redraw is shown all at once. Its pieces only fit each other, so half of one would flicker.
+	var ready: Array = [] if _done.is_empty() else _done.pop_front()
 	var epoch := _epoch
 	_mutex.unlock()
 	for r in ready:
@@ -87,15 +103,25 @@ func _process(_delta: float) -> void:
 		if r[2].is_empty():
 			if node != null:
 				node.mesh = null
+				node.get_child(0).mesh = null
 			continue
 		if node == null:
 			node = MeshInstance3D.new()
 			node.material_override = _mat
+			var lines := MeshInstance3D.new()
+			lines.material_override = _net_mat
+			lines.visible = _net
+			node.add_child(lines)
 			add_child(node)
 			_meshes[r[1]] = node
 		var mesh := ArrayMesh.new()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, r[2])
+		var arrays: Array = r[2][0]
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		node.mesh = mesh
+		arrays[Mesh.ARRAY_INDEX] = r[2][1]
+		var net := ArrayMesh.new()
+		net.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+		node.get_child(0).mesh = net
 
 
 func _work() -> void:
@@ -125,7 +151,7 @@ func _work() -> void:
 			var pos: PackedVector3Array = job[1]
 			var to := mini(at + SLICE, pos.size())
 			for i in range(at, to):
-				grid.add_point(pos[i], job[2][i], job[3][i], job[4][i])
+				grid.add_point(pos[i], job[2][i], job[3][i], job[4][i], job[5][i])
 			at = to
 			if at >= pos.size():
 				job = []
@@ -136,12 +162,13 @@ func _work() -> void:
 		var since := Time.get_ticks_msec() - drawn
 		if since >= (BACKLOG_MS if backlog else LIVE_MS):
 			var out: Array[Array] = []
-			for key: Vector3i in grid.dirty:
+			for key in grid.refresh():
 				out.append([epoch, key, grid.build(key)])
-			grid.dirty.clear()
+			if not out.is_empty():
+				out.append([epoch, PATCHES, grid.patches()])
 			_mutex.lock()
-			if _epoch == epoch:
-				_done.append_array(out)
+			if _epoch == epoch and not out.is_empty():
+				_done.append(out)
 			_mutex.unlock()
 			drawn = Time.get_ticks_msec()
 		elif idle:

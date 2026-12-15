@@ -2,30 +2,29 @@
 extends Node
 
 const POLL_HINT := "Pick a port, then Connect."
-# Explicit start and stop rather than the firmware's 's' toggle, so a stream left running by a
-# viewer that crashed cannot put the button and the scanner out of step.
+# Connecting starts the stream and disconnecting stops it. The firmware only speaks binary once it
+# has been told to, and then silences its readable log. Explicit commands rather than its 's'
+# toggle, so a stream left running by a viewer that crashed is not switched off by connecting.
 const CMD_START := "S"
 const CMD_STOP := "X"
 const ALIVE_CHECK_MS := 500
+const START_RETRY_MS := 1500  # ask again if the scanner has not answered, e.g. still booting
 
 @onready var cloud: Node = %Cloud
 @onready var sensor: Node3D = %Sensor
-@onready var camera: Camera3D = %Camera
+@onready var auto_camera: Camera3D = %AutoCamera
+@onready var sensor_camera: Camera3D = %SensorCamera
 @onready var port_list: OptionButton = %PortList
 @onready var connect_button: Button = %ConnectButton
-@onready var stream_button: Button = %StreamButton
 @onready var render_list: OptionButton = %RenderList
 @onready var colour_list: OptionButton = %ColourList
-@onready var shapes: Node3D = %Shapes
-@onready var find_button: Button = %FindButton
-@onready var hide_button: Button = %HideButton
-@onready var shape_list: RichTextLabel = %ShapeList
 @onready var status: RichTextLabel = %Status
 
 var _port := SerialPort.new()
 var _proto := NovaProtocol.new()
 var _ports: Array[Dictionary] = []
-var _streaming := false
+var _streaming := false  # the scanner has answered the start command
+var _asked_at := 0
 var _lost := false  # the port went away by itself, rather than through Disconnect
 var _alive_at := 0
 var _sensor_pos := Vector3.ZERO
@@ -40,15 +39,22 @@ var _rate_at := 0
 func _ready() -> void:
 	render_list.item_selected.connect(_on_render_selected)
 	colour_list.item_selected.connect(_on_colour_selected)
+	%NetButton.toggled.connect(cloud.show_net)
 	connect_button.pressed.connect(_on_connect_pressed)
-	stream_button.pressed.connect(_on_stream_pressed)
 	%RefreshButton.pressed.connect(refresh_ports)
 	%ClearButton.pressed.connect(_on_clear_pressed)
-	%ResetViewButton.pressed.connect(camera.reset)
-	find_button.pressed.connect(_on_find_pressed)
-	hide_button.toggled.connect(_on_hide_toggled)
-	shapes.finished.connect(_on_shapes_found)
-	_clear_shapes()
+	%ResetViewButton.pressed.connect(_on_reset_view_pressed)
+	auto_camera.sensor = sensor
+	auto_camera.cloud = cloud
+	sensor_camera.sensor = sensor
+	# Both halves look into the same world, and the window itself has nothing to draw in 3D.
+	var world := get_viewport().find_world_3d()
+	for half: SubViewport in [auto_camera.get_parent(), sensor_camera.get_parent()]:
+		half.world_3d = world
+	get_viewport().disable_3d = true
+	# The arrow keys belong to the camera. A focused button would take them to move the focus.
+	for b: Node in %Panel.find_children("*", "BaseButton", true, false):
+		b.focus_mode = Control.FOCUS_NONE
 	refresh_ports()
 	_update_buttons()
 
@@ -58,7 +64,7 @@ func _exit_tree() -> void:
 
 
 func _disconnect() -> void:
-	if _streaming and _port.is_open():
+	if _port.is_open():
 		_port.send(CMD_STOP)
 	_streaming = false
 	_port.close()
@@ -98,51 +104,17 @@ func _on_connect_pressed() -> void:
 		return
 	_proto = NovaProtocol.new()
 	_lost = false
+	_start()
 	_update_buttons()
 
 
-# The firmware only speaks binary once it has been told to, and it then silences the
-# human-readable log so the port carries nothing but frames.
-func _on_stream_pressed() -> void:
-	if not _port.is_open():
-		return
-	_port.send(CMD_STOP if _streaming else CMD_START)
-	_streaming = not _streaming
-	_update_buttons()
-
-
-func _clear_shapes() -> void:
-	shapes.clear()
-	shape_list.text = ""
-	shape_list.hide()
-	find_button.text = "Find shapes"
-	find_button.disabled = false
-	hide_button.disabled = true
-
-
-func _on_find_pressed() -> void:
-	find_button.text = "Looking..."
-	find_button.disabled = true
-	shapes.find(cloud.points(), cloud.normals(), cloud.voxel_size())
-
-
-func _on_shapes_found(lines: PackedStringArray) -> void:
-	find_button.text = "Find shapes"
-	find_button.disabled = false
-	hide_button.disabled = lines.is_empty()
-	hide_button.button_pressed = false
-	shape_list.text = "\n".join(lines) if not lines.is_empty() else "[color=#909090]no shapes recognised[/color]"
-	shape_list.show()
-
-
-func _on_hide_toggled(hidden: bool) -> void:
-	shapes.visible = not hidden
-	hide_button.text = "Show shapes" if hidden else "Hide shapes"
+func _start() -> void:
+	_asked_at = Time.get_ticks_msec()
+	_port.send(CMD_START)
 
 
 func _on_clear_pressed() -> void:
 	cloud.clear()
-	_clear_shapes()
 	if _port.is_open():
 		_port.send("c")
 
@@ -155,11 +127,14 @@ func _on_colour_selected(index: int) -> void:
 	cloud.set_colour_mode(index as int)
 
 
+func _on_reset_view_pressed() -> void:
+	auto_camera.reset()
+	sensor_camera.zoom = 1.0
+
+
 func _update_buttons() -> void:
 	var open := _port.is_open()
 	connect_button.text = "Disconnect" if open else "Connect"
-	stream_button.text = "Stop stream" if _streaming else "Start stream"
-	stream_button.disabled = not open
 	port_list.disabled = open
 	%RefreshButton.disabled = open
 
@@ -172,8 +147,11 @@ func _process(_delta: float) -> void:
 			if pkt.is_empty():
 				break
 			_handle(pkt)
+		if not _streaming and Time.get_ticks_msec() - _asked_at > START_RETRY_MS:
+			_start()
 		_check_alive()
 	_update_status()
+	_update_legend()
 
 
 # Unplugging the scanner ends the serial reader. Drop the port when that happens, keeping the cloud.
@@ -193,10 +171,10 @@ func _check_alive() -> void:
 func _handle(pkt: Dictionary) -> void:
 	match pkt["type"]:
 		NovaProtocol.HELLO:
-			cloud.configure(pkt["voxel_mm"])
+			_streaming = true
+			cloud.configure(pkt["voxel_mm"], pkt["voxel_near_mm"], pkt["voxel_levels"])
 		NovaProtocol.CLEAR:
 			cloud.clear()
-			_clear_shapes()
 		NovaProtocol.POSE:
 			_sensor_pos = NovaProtocol.to_godot(pkt["pos"])
 			_scan_hz = pkt["scan_hz"]
@@ -217,6 +195,14 @@ func _handle(pkt: Dictionary) -> void:
 			_last_frame_ms = Time.get_ticks_msec()
 
 
+func _update_legend() -> void:
+	var ends: PackedStringArray = cloud.legend()
+	%LegendLow.text = ends[0]
+	%LegendHigh.text = ends[1] if ends.size() > 1 else ""
+	%LegendStrip.visible = ends.size() > 1
+	%LegendStrip.material.set_shader_parameter("mode", cloud.colour_mode)
+
+
 func _update_status() -> void:
 	var now := Time.get_ticks_msec()
 	if now - _rate_at >= 500:
@@ -232,8 +218,7 @@ func _update_status() -> void:
 			lines.append("[color=#909090]not connected[/color]")
 		lines.append("[color=#707070]%s[/color]" % POLL_HINT)
 	elif not _streaming:
-		lines.append("[color=#ffc040]connected, not streaming[/color]")
-		lines.append("[color=#707070]press Start stream[/color]")
+		lines.append("[color=#ffc040]connected, waiting for the scanner[/color]")
 	else:
 		var live := now - _last_frame_ms < 3000
 		lines.append("[color=#60d080]streaming[/color]" if live else "[color=#ffc040]no points yet[/color]")

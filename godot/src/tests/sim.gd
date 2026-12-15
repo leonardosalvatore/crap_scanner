@@ -1,9 +1,13 @@
 # A pretend scanner: 20 rays over 40 degrees turned about one spot in a room, with the firmware's
-# 50 mm duplicate removal over a 10 s window, range noise and one-byte normals.
+# duplicate removal over a 10 s window, range noise and one-byte normals.
 extends RefCounted
 
 const FAN := 20
 const PITCH := deg_to_rad(40.0 / 19.0)
+# The firmware's VOXEL_MIN_MM, VOXEL_NEAR_MM and VOXEL_LEVELS
+const VOXEL_MM := 25
+const NEAR_MM := 960
+const LEVELS := 5
 const ORIGIN := Vector3(0, 0, 0)  # the floor is at y = -1.2
 
 var rng := RandomNumberGenerator.new()
@@ -14,10 +18,16 @@ var objects := []  # {type, center, size (box) | r (sphere) | r, h (cylinder), y
 var pos := PackedVector3Array()
 var nrm := PackedVector3Array()
 var refl := PackedByteArray()
+var ends := PackedInt32Array()  # points there were before each scan
+var aims := PackedVector3Array()  # where the scanner pointed, one per scan
 
 
 func _init(seed_value := 1) -> void:
 	rng.seed = seed_value
+
+
+static func voxel(distance: float) -> float:
+	return NovaProtocol.voxel_at(distance, VOXEL_MM * 0.001, NEAR_MM * 0.001, LEVELS)
 
 
 static func basis_of(o: Dictionary) -> Basis:
@@ -76,19 +86,24 @@ static func encode(n: Vector3) -> int:
 
 
 # scans at 10 Hz. The fan stands upright and is turned back and forth at wandering heights.
-func scan(scans: int, yaw_from := -PI, yaw_to := PI) -> void:
+func scan(scans: int, yaw_from := -PI, yaw_to := PI, sweeps_per_scan := 0.045) -> void:
 	var seen := {}
 	for s in scans:
-		var sweep := pingpong(s * 0.045, 1.0)
+		var sweep := pingpong(s * sweeps_per_scan, 1.0)
 		var yaw := lerpf(yaw_from, yaw_to, sweep)
 		var tilt := -0.35 + 0.45 * sin(s * 0.011) + rng.randfn(0, 0.02)
+		aims.append(Vector3(sin(yaw) * cos(tilt), sin(tilt), -cos(yaw) * cos(tilt)))
+		ends.append(pos.size())
 		for c in FAN:
 			var el := tilt + (c - 9.5) * PITCH
 			var dir := Vector3(sin(yaw) * cos(el), sin(el), -cos(yaw) * cos(el))
 			var t := cast(dir)
 			var hit := ORIGIN + dir * t
-			var p := ORIGIN + dir * (t + rng.randfn(0, noise))
-			var cell := Vector3i((p / 0.05).floor())
+			var measured := t + rng.randfn(0, noise)
+			var p := ORIGIN + dir * measured
+			var size := voxel(measured)
+			var at := Vector3i((p / size).floor())
+			var cell := Vector4i(at.x, at.y, at.z, roundi(size * 1000))
 			if seen.has(cell) and s - seen[cell] < 100:
 				continue
 			seen[cell] = s

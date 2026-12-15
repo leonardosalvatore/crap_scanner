@@ -26,7 +26,7 @@ func _run() -> void:
 		{"type": "cylinder", "center": Vector3(1.3, -0.8, -1.2), "r": 0.2, "h": 0.8},
 	]
 	sim.scan(1800, -2.0, 2.0)
-	m.cloud.configure(50)
+	m.cloud.configure(sim.VOXEL_MM, sim.NEAR_MM, sim.LEVELS)
 	m.cloud.set_render_mode(2)
 	# Arrives in small pieces, as from the scanner, and everything goes through the frame format.
 	var worst := 0
@@ -52,19 +52,13 @@ func _run() -> void:
 	while m.cloud.is_building():
 		await process_frame
 	print("%d points, worst add_points %d us, surface caught up %d ms later" % [n, worst, Time.get_ticks_msec() - t])
-	m.camera.target = Vector3(0.2, -0.8, -1.2); m.camera.yaw = 12; m.camera.pitch = -22; m.camera.distance = 2.9
-	m.camera._place()
-	for i in 3:
+	m.auto_camera.set_process(false)
+	m.auto_camera.look_at_from_position(Vector3(0.76, 0.29, 1.43), Vector3(0.2, -0.8, -1.2))
+	for i in 5:
 		m.cloud.set_colour_mode(i)
 		await _shot(dir, "surface_%d" % i)
 	m.cloud.set_colour_mode(0)
-	m._on_find_pressed()
-	while m.find_button.disabled:
-		await process_frame
-	print(m.shape_list.text)
-	await _shot(dir, "shapes")
 	m.cloud.set_render_mode(1)
-	m.hide_button.button_pressed = true
 	await _shot(dir, "voxels")
 	m.cloud.set_render_mode(0)
 	await _shot(dir, "dots")
@@ -73,7 +67,7 @@ func _run() -> void:
 		var i: int = m.cloud.count
 		m.cloud._pos[i] = sim.pos[i % n]; m.cloud._nrm[i] = sim.nrm[i % n]; m.cloud._range[i] = 1.0
 		m.cloud.count += 1
-	m.cloud.configure(50)
+	m.cloud.configure(sim.VOXEL_MM, sim.NEAR_MM, sim.LEVELS)
 	t = Time.get_ticks_msec()
 	m.cloud.set_render_mode(2)
 	var slow := 0

@@ -153,7 +153,6 @@ pointing away from you.
 | `LIDAR_LEFT_MM` | `20` | ...this far to the **left**. Use a negative value if it sits to the right |
 | `FAN_HORIZONTAL` | `1` | `1` if the 20-ray fan spreads left/right with the board flat, `0` if it spreads up/down |
 | `FAN_CH19_POSITIVE` | `1` | Side channel 19 is on: `1` = right (horizontal fan) or towards the screen (vertical fan) |
-| `COLOR_RANGE_MM` | `2000` | Distance at which the point colour reaches violet (see step 8) |
 
 Why the offsets matter: the board rotates around the IMU, not around the LiDAR. Each ray
 starts at the IMU position plus the offset, rotated by the current orientation. If the offsets
@@ -197,16 +196,17 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 
 - **Point colour** has three modes, switched with the colour button. The legend at the bottom
   always shows the current scale.
-  - **DIST:** distance from the LiDAR's current position, as a full rainbow over the first two
-    metres: red right at the sensor, then orange, yellow, green and blue, and violet at 2 m and
-    beyond. `COLOR_RANGE_MM` changes the range. Colours update as you move.
+  - **DIST:** distance from the LiDAR's current position, from red near the
+    sensor through yellow and green to blue. The scale stretches to the furthest surfaces in the
+    cloud, and the legend shows how far that is. Colours update as you move.
   - **SURF:** which way each surface faces. Floors and tabletops are white, ceilings grey, and
     walls take a colour from the compass direction they face, so each wall of a room gets its
     own colour and furniture stands out from the walls behind it. Sweep the device across
     surfaces for the best result (see "How the code works").
-  - **REFL:** reflectivity, from the sensor's signal strength, as a grey ramp stretched over the
-    range seen in the current cloud. Bright, light materials show white, while dark, absorbent
-    or angled surfaces show dark grey.
+  - **REFL:** reflectivity, from the sensor's signal strength, from dark purple to bright
+    yellow, stretched over the range seen in the current cloud. Light materials show yellow, while
+    dark, absorbent or angled surfaces show purple. The fading of the signal with distance is
+    measured from the cloud and taken out.
 - **White squares** are the latest reading from each channel.
 - The **white dot and yellow line** show the LiDAR's position and direction.
 - The **top bar** holds four buttons, left to right: clear and reset, colour mode, sensor view,
@@ -317,6 +317,7 @@ camera you can fly around it.
 cd godot
 ./run.sh          # downloads the engine on first run, then opens the viewer
 ./run.sh -e       # open the project in the Godot editor instead
+./run.sh --sim    # play a simulated scan, no scanner needed
 ```
 
 `get_godot.sh` fetches the latest stable Godot 4 for Linux from GitHub into `godot/`. The binary
@@ -324,38 +325,38 @@ is gitignored, so only the scripts and the project in `godot/src/` are versioned
 `--force` to upgrade.
 
 In the viewer, pick the port in the top-left panel (the scanner shows up as an
-**Espressif USB JTAG** device), press **Connect**, then **Start stream**. The panel shows the
-point count, the arrival rate and the scanner's state; the bottom line lists the mouse controls.
+**Espressif USB JTAG** device), and press **Connect**. Streaming starts by itself, and stops
+when you disconnect. The panel shows the point count, the arrival rate, the scanner's state, and the mouse and keyboard controls.
 
 | Render mode | What it draws |
 |---|---|
 | **Dots** | One screen-space point per sample. Fastest, and the easiest way to judge coverage |
-| **Voxels** | A cube per sample, the size of the firmware's dedup grid. Reads as solid geometry |
-| **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, small gaps close, and places that were never scanned stay open |
+| **Voxels** | A cube per sample, the size of the firmware's dedup grid: 25 mm near the scanner, larger further away. Reads as solid geometry |
+| **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, holes up to about 25 cm across are closed, and larger places that were never scanned stay open. Flat areas are merged into large triangles, and detail stays where the shape needs it. **Net on surface** draws the triangles' outlines over it, which makes the shape easier to read |
 
-**Colour by** offers the same three schemes as the device: distance, surface orientation and
-reflectivity. Unlike the device, distance is fixed at the moment of capture rather than
-recomputed as the sensor moves.
+The window shows the scan twice. The **left** half watches it from behind and above the scanner,
+following what is being scanned and staying inside the walls found so far. Drag or use the arrow
+keys to turn it, right-drag or WASD to slide it. The **right** half rides on the scanner and looks
+along its beam, like the device's own sensor view. The wheel zooms either one, and **Reset view**
+undoes all of that.
 
-**Find shapes** looks for boxes, spheres and cylinders in what has been scanned so far, and draws
-each one over the cloud with its size. It is a snapshot, so press it again after scanning more.
-For good results:
+| Colour by | What it shows |
+|---|---|
+| **Height** | Blue at the floor to red at the top. Furniture stands out from the floor and walls |
+| **Distance** | Red near the scanner to blue far away, with a faint line every 50 cm. Measured when the point was captured |
+| **Surface** | Which way it faces: floors white, ceilings grey, walls coloured by direction |
+| **Reflectivity** | Dark purple to bright yellow. The fading of the signal with distance is measured from the scan and taken out |
+| **Coverage** | Red where there are few points, or where a hole was closed without any, to green after about three passes |
 
-- Stay in one spot and turn the scanner. Its position is not tracked, so walking smears the cloud.
-- Pick objects about 25 cm to 2 m in size, standing on the floor or a table or lying on their
-  side, at least 15 cm from each other and from the walls. Points are 50 mm apart, so smaller
-  things blur.
-- Get two sides of a box in view. Sizes marked *approx.* depend on a side that was not seen.
+The scales stretch to fit what has been scanned; the strip under the list shows what the colours
+mean. The device has its own versions of distance, surface and reflectivity.
 
-Anything that matches none of the three shapes well is left unlabelled.
-
-The surface code is in `scripts/surface_grid.gd` and the shape code in `scripts/shape_finder.gd`.
-Both are tested against a simulated scanner:
+The surface code is in `scripts/surface_grid.gd`. `FLAT_MM` there sets how flat an area has to be
+to be merged: raise it for fewer, larger triangles. It is tested against a simulated scanner:
 
 ```bash
 ./godot --headless --path src -s tests/test_surface.gd
-./godot --headless --path src -s tests/test_shapes.gd
-./godot --headless --path src -s tests/test_boxes.gd
+./godot --headless --path src -s tests/test_colour.gd
 ```
 
 Godot has no serial API, and its `FileAccess` refuses to open a character device, so
@@ -369,7 +370,7 @@ everything from the type byte to the end of the payload.
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | Protocol version, channel count, voxel size, buffer capacity, retention seconds |
+| `0x01` | HELLO | Protocol version, channel count, smallest voxel size, buffer capacity, retention seconds, range up to which the smallest voxel applies, number of voxel sizes |
 | `0x02` | POINTS | Timestamp, index of the first point, count, then 8 bytes per point: `i16` x/y/z in mm, a normal packed into one byte, and reflectivity |
 | `0x03` | POSE | Timestamp, LiDAR position, its forward and up axes, scan rate, status flags |
 | `0x04` | CLEAR | Sent when the cloud is wiped, so the viewer drops its copy |

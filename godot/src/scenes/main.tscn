@@ -2,24 +2,21 @@
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/cloud.gd" id="2_cloud"]
-[ext_resource type="Script" path="res://scripts/orbit_camera.gd" id="3_camera"]
-[ext_resource type="Script" path="res://scripts/shapes.gd" id="4_shapes"]
+[ext_resource type="Script" path="res://scripts/auto_camera.gd" id="3_auto"]
+[ext_resource type="Script" path="res://scripts/sensor_camera.gd" id="4_sensor"]
 
-[sub_resource type="ProceduralSkyMaterial" id="Sky_mat"]
-sky_horizon_color = Color(0.15, 0.16, 0.19, 1)
-ground_bottom_color = Color(0.07, 0.07, 0.09, 1)
-ground_horizon_color = Color(0.15, 0.16, 0.19, 1)
+[ext_resource type="Shader" path="res://scripts/legend.gdshader" id="5_legend"]
 
-[sub_resource type="Sky" id="Sky_1"]
-sky_material = SubResource("Sky_mat")
+[sub_resource type="ShaderMaterial" id="Legend_mat"]
+shader = ExtResource("5_legend")
 
 [sub_resource type="Environment" id="Env_1"]
-background_mode = 2
-sky = SubResource("Sky_1")
-ambient_light_source = 3
+background_mode = 1
+background_color = Color(0, 0, 0, 1)
+ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.65, 0.75, 1)
-ambient_light_sky_contribution = 0.4
-ambient_light_energy = 0.6
+ambient_light_energy = 0.42
+reflected_light_source = 1
 tonemap_mode = 2
 
 [sub_resource type="SphereMesh" id="Sensor_mesh"]
@@ -66,101 +63,90 @@ shadow_enabled = false
 unique_name_in_owner = true
 script = ExtResource("2_cloud")
 
-[node name="Shapes" type="Node3D" parent="World"]
-unique_name_in_owner = true
-script = ExtResource("4_shapes")
-
 [node name="Sensor" type="Node3D" parent="World"]
 unique_name_in_owner = true
 
 [node name="Body" type="MeshInstance3D" parent="World/Sensor"]
+layers = 2
 mesh = SubResource("Sensor_mesh")
 surface_material_override/0 = SubResource("Sensor_mat")
 
 [node name="Beam" type="MeshInstance3D" parent="World/Sensor"]
 unique_name_in_owner = true
+layers = 2
 transform = Transform3D(1, 0, 0, 0, 0, -1, 0, 1, 0, 0, 0, -0.5)
 mesh = SubResource("Beam_mesh")
 surface_material_override/0 = SubResource("Beam_mat")
 
-[node name="Camera" type="Camera3D" parent="World"]
-unique_name_in_owner = true
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 6)
-current = true
-near = 0.02
-far = 400.0
-script = ExtResource("3_camera")
-ui_root = NodePath("../../UI/Panel")
-
 [node name="UI" type="CanvasLayer" parent="."]
 
-[node name="Panel" type="PanelContainer" parent="UI"]
-unique_name_in_owner = true
-offset_left = 12.0
-offset_top = 12.0
-offset_right = 292.0
-offset_bottom = 440.0
+[node name="Screen" type="HBoxContainer" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 3
 
-[node name="Margin" type="MarginContainer" parent="UI/Panel"]
+[node name="Panel" type="PanelContainer" parent="UI/Screen"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(270, 0)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="UI/Screen/Panel"]
 layout_mode = 2
 theme_override_constants/margin_left = 10
 theme_override_constants/margin_top = 10
 theme_override_constants/margin_right = 10
 theme_override_constants/margin_bottom = 10
 
-[node name="Box" type="VBoxContainer" parent="UI/Panel/Margin"]
+[node name="Box" type="VBoxContainer" parent="UI/Screen/Panel/Margin"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Title" type="Label" parent="UI/Panel/Margin/Box"]
+[node name="Title" type="Label" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 text = "NOVA20 scanner"
 
-[node name="PortLabel" type="Label" parent="UI/Panel/Margin/Box"]
+[node name="PortLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Serial port"
 
-[node name="PortList" type="OptionButton" parent="UI/Panel/Margin/Box"]
+[node name="PortList" type="OptionButton" parent="UI/Screen/Panel/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 clip_text = true
 fit_to_longest_item = false
 
-[node name="PortRow" type="HBoxContainer" parent="UI/Panel/Margin/Box"]
+[node name="PortRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="RefreshButton" type="Button" parent="UI/Panel/Margin/Box/PortRow"]
+[node name="RefreshButton" type="Button" parent="UI/Screen/Panel/Margin/Box/PortRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Refresh"
 
-[node name="ConnectButton" type="Button" parent="UI/Panel/Margin/Box/PortRow"]
+[node name="ConnectButton" type="Button" parent="UI/Screen/Panel/Margin/Box/PortRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Connect"
 
-[node name="StreamButton" type="Button" parent="UI/Panel/Margin/Box"]
-unique_name_in_owner = true
-layout_mode = 2
-disabled = true
-text = "Start stream"
-
-[node name="Sep1" type="HSeparator" parent="UI/Panel/Margin/Box"]
+[node name="Sep1" type="HSeparator" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 
-[node name="RenderLabel" type="Label" parent="UI/Panel/Margin/Box"]
+[node name="RenderLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Render as"
 
-[node name="RenderList" type="OptionButton" parent="UI/Panel/Margin/Box"]
+[node name="RenderList" type="OptionButton" parent="UI/Screen/Panel/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
-selected = 1
+selected = 2
 item_count = 3
 popup/item_0/text = "Dots"
 popup/item_0/id = 0
@@ -169,70 +155,73 @@ popup/item_1/id = 1
 popup/item_2/text = "Surface"
 popup/item_2/id = 2
 
-[node name="ColourLabel" type="Label" parent="UI/Panel/Margin/Box"]
+[node name="NetButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+button_pressed = true
+text = "Net on surface"
+
+[node name="ColourLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Colour by"
 
-[node name="ColourList" type="OptionButton" parent="UI/Panel/Margin/Box"]
+[node name="ColourList" type="OptionButton" parent="UI/Screen/Panel/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 selected = 0
-item_count = 3
-popup/item_0/text = "Distance"
+item_count = 5
+popup/item_0/text = "Height"
 popup/item_0/id = 0
-popup/item_1/text = "Surface"
+popup/item_1/text = "Distance"
 popup/item_1/id = 1
-popup/item_2/text = "Reflectivity"
+popup/item_2/text = "Surface"
 popup/item_2/id = 2
+popup/item_3/text = "Reflectivity"
+popup/item_3/id = 3
+popup/item_4/text = "Coverage"
+popup/item_4/id = 4
 
-[node name="ViewRow" type="HBoxContainer" parent="UI/Panel/Margin/Box"]
+[node name="LegendStrip" type="ColorRect" parent="UI/Screen/Panel/Margin/Box"]
+unique_name_in_owner = true
+material = SubResource("Legend_mat")
+custom_minimum_size = Vector2(0, 10)
+layout_mode = 2
+
+[node name="LegendRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
+layout_mode = 2
+
+[node name="LegendLow" type="Label" parent="UI/Screen/Panel/Margin/Box/LegendRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+
+[node name="LegendHigh" type="Label" parent="UI/Screen/Panel/Margin/Box/LegendRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+
+[node name="ViewRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="ResetViewButton" type="Button" parent="UI/Panel/Margin/Box/ViewRow"]
+[node name="ResetViewButton" type="Button" parent="UI/Screen/Panel/Margin/Box/ViewRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Reset view"
 
-[node name="ClearButton" type="Button" parent="UI/Panel/Margin/Box/ViewRow"]
+[node name="ClearButton" type="Button" parent="UI/Screen/Panel/Margin/Box/ViewRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Clear"
 
-[node name="ShapeRow" type="HBoxContainer" parent="UI/Panel/Margin/Box"]
-layout_mode = 2
-theme_override_constants/separation = 6
-
-[node name="FindButton" type="Button" parent="UI/Panel/Margin/Box/ShapeRow"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-text = "Find shapes"
-
-[node name="HideButton" type="Button" parent="UI/Panel/Margin/Box/ShapeRow"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-disabled = true
-toggle_mode = true
-text = "Hide shapes"
-
-[node name="ShapeList" type="RichTextLabel" parent="UI/Panel/Margin/Box"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-theme_override_font_sizes/normal_font_size = 13
-bbcode_enabled = true
-fit_content = true
-scroll_active = false
-
-[node name="Sep2" type="HSeparator" parent="UI/Panel/Margin/Box"]
+[node name="Sep2" type="HSeparator" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
 
-[node name="Status" type="RichTextLabel" parent="UI/Panel/Margin/Box"]
+[node name="Status" type="RichTextLabel" parent="UI/Screen/Panel/Margin/Box"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 130)
 layout_mode = 2
@@ -240,15 +229,70 @@ bbcode_enabled = true
 fit_content = true
 scroll_active = false
 
-[node name="Hint" type="Label" parent="UI"]
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 14.0
-offset_top = -30.0
-offset_right = 600.0
-offset_bottom = -10.0
-grow_vertical = 0
+[node name="Hint" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+layout_mode = 2
 theme_override_colors/font_color = Color(0.6, 0.6, 0.65, 1)
 theme_override_font_sizes/font_size = 12
-text = "drag = orbit    right/middle drag = pan    wheel = zoom"
+text = "Left view: drag or arrows = turn
+right drag or WASD = pan
+Either view: wheel = zoom"
+
+[node name="Auto" type="SubViewportContainer" parent="UI/Screen"]
+layout_mode = 2
+size_flags_horizontal = 3
+stretch = true
+
+[node name="View" type="SubViewport" parent="UI/Screen/Auto"]
+handle_input_locally = false
+msaa_3d = 1
+size = Vector2i(580, 900)
+render_target_update_mode = 4
+
+[node name="AutoCamera" type="Camera3D" parent="UI/Screen/Auto/View"]
+unique_name_in_owner = true
+current = true
+near = 0.02
+far = 400.0
+script = ExtResource("3_auto")
+
+[node name="SensorView" type="SubViewportContainer" parent="UI/Screen"]
+layout_mode = 2
+size_flags_horizontal = 3
+stretch = true
+
+[node name="View" type="SubViewport" parent="UI/Screen/SensorView"]
+handle_input_locally = false
+msaa_3d = 1
+size = Vector2i(580, 900)
+render_target_update_mode = 4
+
+[node name="SensorCamera" type="Camera3D" parent="UI/Screen/SensorView/View"]
+unique_name_in_owner = true
+cull_mask = 1048573
+current = true
+near = 0.02
+far = 400.0
+script = ExtResource("4_sensor")
+
+[node name="Crosshair" type="Control" parent="UI/Screen/SensorView/View"]
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+mouse_filter = 2
+
+[node name="Across" type="ColorRect" parent="UI/Screen/SensorView/View/Crosshair"]
+offset_left = -10.0
+offset_top = -0.5
+offset_right = 10.0
+offset_bottom = 0.5
+mouse_filter = 2
+color = Color(1, 1, 0, 1)
+
+[node name="Down" type="ColorRect" parent="UI/Screen/SensorView/View/Crosshair"]
+offset_left = -0.5
+offset_top = -10.0
+offset_right = 0.5
+offset_bottom = 10.0
+mouse_filter = 2
+color = Color(1, 1, 0, 1)
