@@ -2,13 +2,14 @@
 
 Build a handheld 3D scanner from a Waveshare **ESP32-S3-Touch-AMOLED-1.8** board and a
 **Benewake NOVA 20** solid-state line LiDAR. The ESP32 reads the 20 LiDAR channels over UART,
-uses the board's IMU to work out where each ray is pointing (and, optionally, where the device
-has moved), and draws a live 3D point cloud on the AMOLED screen.
+uses the board's IMU to work out where each ray is pointing, and draws a live 3D point cloud on
+the AMOLED screen. It can also stream the cloud over USB to a **Godot desktop viewer** that keeps
+the whole session and renders it as dots, voxels or shaded triangles.
 
 **Online demos:** https://www.youtube.com/watch?v=nCVPLip8-nk
 
 This README is a step-by-step tutorial: wire it, install the tools, test each part on its own,
-configure, flash, calibrate, scan, and tune.
+configure, flash, calibrate, scan, tune, and view it on a desktop.
 
 ---
 
@@ -210,7 +211,14 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 - The **white dot and yellow line** show the LiDAR's position and direction.
 - The **top bar** holds four buttons, left to right: clear and reset, colour mode, sensor view,
   and drag mode. The point count, yaw, pitch and scan rate are on the serial monitor (every
-  2 seconds). After 100,000 points the oldest are overwritten.
+  2 seconds).
+
+The board keeps only a **rolling window** of the scan: once the buffer is full, every new point
+deletes the oldest. It is sized by `RETAIN_SEC` (10 s) at the fastest the sensor could fill it,
+which is one point per channel per scan at `SCAN_HZ_MAX`. The NOVA 20 actually runs at about
+10 scans/s, and rays that miss or land where the device has already measured never become points
+at all, so in practice the window reaches well past 10 seconds. For a scan you want to keep,
+stream it to the desktop viewer (step 10), which remembers everything the board forgets.
 
 **Controls**
 
@@ -224,14 +232,17 @@ Stand in one spot and slowly sweep the device across the room. Each LiDAR ray be
 | Double-tap | Pause recording. Double-tap again to resume. The cloud is kept |
 | BOOT short / 2 s hold | Recalibrate / start from scratch (step 7) |
 
-**Position tracking (experimental, serial `t`)**
+**Position tracking (disabled)**
 
-Position tracking has no on-screen button while it's still being tuned. Turn it on with the
-serial command `t` (step 9). Without it, the scanner only knows its orientation, so you must
-rotate in place. With it, the
-accelerometer is integrated twice so the sensor's position moves through the 3D world, and you
-can shift the device to scan around things. The bottom bar shows `still` or `MOVING` and the
-position in metres.
+Position tracking is **off** and the serial `t` command does nothing. The integration drifts far
+enough to smear the cloud, which matters much more now that the desktop viewer accumulates a whole
+session, so the sensor stays at the origin and only its orientation is used: rotate in place to
+scan. The accelerometer is still read, as the gravity reference that keeps the orientation filter
+level.
+
+To bring it back, set `TRACK_POS` to 1 in `sketches/nova20_cloud/nova20_cloud.ino` and reflash.
+The rest of this section describes how it behaves when enabled. The bottom bar shows `still` or
+`MOVING` and the position in metres.
 
 Accelerometer integration drifts, so use the technique it's designed for:
 
@@ -252,11 +263,15 @@ while moving.
 
 | Key | Action |
 |---|---|
-| `t` | Position tracking on/off |
+| `t` | Position tracking on/off (no effect unless `TRACK_POS` is 1) |
 | `z` | Zero the position without clearing the cloud |
 | `c` | Clear the cloud |
 | `m` | Cycle the colour mode (same as the colour button) |
 | `l` | Per-sample tracking log on/off |
+| `d` | Duplicate removal on/off (clears the cloud) |
+| `v` | Point shape: range-sized splats or 2x2 dots |
+| `s` | Toggle streaming the cloud to the desktop viewer (step 10). Silences every log below |
+| `S` / `X` | Start / stop that stream, whatever state it is in. This is what the viewer sends |
 
 With the log on, the board prints about 220 lines per second:
 
@@ -292,7 +307,80 @@ G <gravity x y z in g> fw <LiDAR direction x y z>          (once per second)
 
 ---
 
-## 10. How the code works
+## 10. The desktop viewer
+
+The board's screen is small and its buffer only holds the last few seconds. `godot/` holds a
+desktop viewer that reads the cloud over the USB cable and keeps the whole session, with a
+camera you can fly around it.
+
+```bash
+cd godot
+./run.sh          # downloads the engine on first run, then opens the viewer
+./run.sh -e       # open the project in the Godot editor instead
+```
+
+`get_godot.sh` fetches the latest stable Godot 4 for Linux from GitHub into `godot/`. The binary
+is gitignored, so only the scripts and the project in `godot/src/` are versioned. Re-run it with
+`--force` to upgrade.
+
+In the viewer, pick the port in the top-left panel (the scanner shows up as an
+**Espressif USB JTAG** device), press **Connect**, then **Start stream**. The panel shows the
+point count, the arrival rate and the scanner's state; the bottom line lists the mouse controls.
+
+| Render mode | What it draws |
+|---|---|
+| **Dots** | One screen-space point per sample. Fastest, and the easiest way to judge coverage |
+| **Voxels** | A cube per sample, the size of the firmware's dedup grid. Reads as solid geometry |
+| **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, small gaps close, and places that were never scanned stay open |
+
+**Colour by** offers the same three schemes as the device: distance, surface orientation and
+reflectivity. Unlike the device, distance is fixed at the moment of capture rather than
+recomputed as the sensor moves.
+
+**Find shapes** looks for boxes, spheres and cylinders in what has been scanned so far, and draws
+each one over the cloud with its size. It is a snapshot, so press it again after scanning more.
+For good results:
+
+- Stay in one spot and turn the scanner. Its position is not tracked, so walking smears the cloud.
+- Pick objects about 25 cm to 2 m in size, standing on the floor or a table or lying on their
+  side, at least 15 cm from each other and from the walls. Points are 50 mm apart, so smaller
+  things blur.
+- Get two sides of a box in view. Sizes marked *approx.* depend on a side that was not seen.
+
+Anything that matches none of the three shapes well is left unlabelled.
+
+The surface code is in `scripts/surface_grid.gd` and the shape code in `scripts/shape_finder.gd`.
+Both are tested against a simulated scanner:
+
+```bash
+./godot --headless --path src -s tests/test_surface.gd
+./godot --headless --path src -s tests/test_shapes.gd
+./godot --headless --path src -s tests/test_boxes.gd
+```
+
+Godot has no serial API, and its `FileAccess` refuses to open a character device, so
+`scripts/serial_port.gd` reaches the port through the shell: `stty` puts the line in raw mode and
+two `cat` processes carry bytes each way. Nothing beyond `stty` and `cat` is needed.
+
+**The wire format** is defined in `sketches/nova20_cloud/stream.h` and decoded by
+`godot/src/scripts/protocol.gd`; the two have to agree on every offset. Frames are
+`A5 5A | type | length (u16) | payload | crc`, little endian, with the crc being the XOR of
+everything from the type byte to the end of the payload.
+
+| Type | Name | Payload |
+|---|---|---|
+| `0x01` | HELLO | Protocol version, channel count, voxel size, buffer capacity, retention seconds |
+| `0x02` | POINTS | Timestamp, index of the first point, count, then 8 bytes per point: `i16` x/y/z in mm, a normal packed into one byte, and reflectivity |
+| `0x03` | POSE | Timestamp, LiDAR position, its forward and up axes, scan rate, status flags |
+| `0x04` | CLEAR | Sent when the cloud is wiped, so the viewer drops its copy |
+
+The index in POINTS lets the viewer notice points the board deleted before it could send them,
+which it reports as "points missed". The firmware only writes as much as the USB buffer has room
+for, so a viewer that stalls costs points rather than frame rate.
+
+---
+
+## 11. How the code works
 
 `nova20_cloud.ino` runs two FreeRTOS tasks:
 
@@ -300,14 +388,16 @@ G <gravity x y z in g> fw <LiDAR direction x y z>          (once per second)
   BOOT button, and handles calibration.
   - **Orientation:** a Mahony filter (gyro plus gravity, 6 degrees of freedom) gives a
     quaternion from board to world.
-  - **Position** (when tracking is on): rotate the accelerometer reading into the world frame,
-    subtract the learned gravity vector, integrate twice, zero the velocity when still, and
-    correct the position at each stop.
+  - **Position** (only with `TRACK_POS` set to 1, off by default): rotate the accelerometer
+    reading into the world frame, subtract the learned gravity vector, integrate twice, zero the
+    velocity when still, and correct the position at each stop.
   - **Points:** each LiDAR frame gives a channel and a distance. The channel sets the ray's angle
     in the fan (−20° to +20°). The ray is rotated into the world frame and added to the LiDAR
     position. Near-duplicates are skipped while the device is still.
-  - **Per-point attributes**, computed once at capture: each point is 8 bytes in a
-    100,000-entry ring buffer in PSRAM. That's x, y and z as 16-bit millimetres, plus two bytes:
+  - **Per-point attributes**, computed once at capture: x, y and z as 16-bit millimetres, plus
+    two bytes, in a ring buffer in PSRAM holding `RETAIN_SEC` of scanning. Overwriting the
+    oldest point also releases the voxel it had claimed, so a surface that scrolls out of the
+    window can be scanned again:
     - **Surface normal:** the cross product of two directions along the surface. One runs to the
       neighbouring channel in the same scan, along the fan. The other runs to the same channel
       in an earlier scan, along your sweep, once it has moved 3 cm or more. Neighbours that jump
@@ -324,7 +414,7 @@ G <gravity x y z in g> fw <LiDAR direction x y z>          (once per second)
   - reflectivity uses a 256-entry grey ramp rebuilt each frame for the cloud's range.
 
   Switching modes costs nothing because every point carries all its attributes. Finally the frame
-  is pushed to the AMOLED.
+  is pushed to the AMOLED, and `stream.h` sends whatever points the USB buffer has room for.
 
 Heading (yaw) can't be corrected from gravity, and the board has no magnetometer, so it drifts
 slowly. Gyro bias is refined every time the board is still for a full second, which keeps that
@@ -332,7 +422,7 @@ drift low.
 
 ---
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 | Symptom | Fix |
 |---|---|

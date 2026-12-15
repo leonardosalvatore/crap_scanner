@@ -5,6 +5,12 @@
 /libraries/SensorLib/datasheet/
 /libraries/SensorLib/examples/
 
+# Godot engine downloaded by godot/get_godot.sh
+/godot/godot
+/godot/Godot_v*
+/godot/*.zip
+/godot/src/.godot/
+
 # Build output
 build/
 *.bin
