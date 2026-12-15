@@ -20,14 +20,15 @@
 //        circular-arrow button (leftmost) = clear the cloud, zero the position, heading = current
 //        LiDAR direction, reset the view.
 //        DIST/SURF/REFL button = point colour: distance from the LiDAR, surface orientation
-//        (normal estimated at capture from neighbouring rays), or reflectivity (signal strength).
+//        (normal estimated at capture from neighbouring rays), or reflectivity (signal strength,
+//        with its fading over distance taken out). The scales stretch to fit the cloud.
 // Serial 't' = position tracking: the accelerometer is double-integrated so the sensor origin
 //        moves through the world. DISABLED (TRACK_POS 0): the integration drifts far enough to
 //        smear the cloud, so the sensor stays at the origin and only orientation is used.
 //        The accelerometer still feeds the Mahony filter as the gravity reference.
 // Serial 'v' = point shape: 2x2 dots, or squares sized to the ray spacing at each point's range
 //        (depth-tested, so near surfaces stay in front). Tune with SPLAT_GAIN / SPLAT_MAX_PX.
-// Serial 'd' = duplicate removal: keep at most one point per VOXEL_MM cell, so sweeping the same
+// Serial 'd' = duplicate removal: keep at most one point per voxel (small near, large far), so sweeping the same
 //        wall again adds nothing. Clears the cloud, since the two modes only compare from empty.
 // Serial 's' = stream the cloud to the Godot viewer in godot/src as binary frames (stream.h).
 //        The logs below go quiet while it runs so the port carries nothing but frames.
@@ -55,7 +56,7 @@
 #define LIDAR_FWD_MM 60.0f        // NOVA20 optical centre relative to the IMU (board centre):
 #define LIDAR_DOWN_MM 20.0f       //   forward along the beam, below (away from the screen), and left
 #define LIDAR_LEFT_MM 20.0f       //   (looking at the screen, LiDAR edge pointing away from you)
-#define COLOR_RANGE_MM 2000.0f    // point colour: full rainbow, red at the LiDAR .. violet at this distance and beyond
+#define SCALE_FIT_MS 1000         // how often the distance and reflectivity colours are fitted to the cloud
 #define RAY_PITCH_DEG (40.0f / 19.0f)  // angle between adjacent fan channels (see onLidarFrame)
 #define SPLAT_GAIN 1.0f           // splat size vs. the ray spacing at that range: 1 = just closes the gap
 #define SPLAT_MAX_PX 5            // half-extent cap in px; the whole cloud is redrawn every frame
@@ -69,8 +70,13 @@
 #define MAXPTS (RETAIN_SEC * SCAN_HZ_MAX * NCH)
 #define MIN_DIST_MM 30
 // Duplicate removal: the cloud keeps at most one point per voxel, so re-scanning a surface costs
-// nothing. 50 mm is about the ray spacing at 1.4 m, below which the sensor cannot resolve anyway.
-#define VOXEL_MM 50.0f
+// nothing. The rays spread out with distance, so the voxels grow with it: VOXEL_MIN_MM up to
+// VOXEL_NEAR_MM from the sensor, then twice the size for every doubling of the distance. Sizes step
+// rather than grow smoothly because cells only line up between scans if they share a grid. The
+// steps sit where the size is never more than a factor of 1.4 from the ray spacing (37 mm per m).
+#define VOXEL_MIN_MM 25.0f
+#define VOXEL_NEAR_MM 960.0f
+#define VOXEL_LEVELS 5            // 25, 50, 100, 200, 400 mm
 #define VHASH_BITS 14             // 16384 slots x 8 B = 128 kB in PSRAM, ~0.24 load at MAXPTS
 #define VHASH_PROBES 8            // linear probing; a crowded run keeps the point rather than drop it
 #define VHASH_TOMB 1ULL           // released slot: still probed through, but free to reuse (real keys set bit 63)
@@ -254,7 +260,6 @@ Pt *pts = nullptr;
 uint64_t *vhash = nullptr;         // voxel occupancy, 0 = free, else the voxel's packed key
 volatile uint32_t nDup = 0;        // points suppressed as duplicates, for the ratio in the log
 volatile bool dedup = true;        // serial 'd'
-volatile uint8_t reflLo = 255, reflHi = 0;  // range of refl in the cloud (reflectivity colour scale)
 volatile uint32_t nPts = 0;           // total written; index = n % MAXPTS
 volatile int16_t bbMin[3], bbMax[3];  // cloud bounding box (includes origin)
 V3 livePt[NCH];                       // latest point per channel (world mm)
@@ -303,7 +308,6 @@ static void clearCloud() {
   sensorPos = sensorVel = v3(0, 0, 0);
   for (int i = 0; i < 3; i++) { bbMin[i] = 0; bbMax[i] = 0; }
   for (int i = 0; i < NCH; i++) liveValid[i] = false;
-  reflLo = 255; reflHi = 0;
 }
 
 #include "stream.h"
@@ -339,25 +343,34 @@ static uint32_t sweepAt[NCH];   // when sweepDir was measured (ms)
 // Same surface if the range doesn't jump by more than this between neighbouring samples
 static bool sameSurface(V3 a, V3 b, float d) { return len(add(a, mul(b, -1))) < max(60.0f, d * 0.12f); }
 
-// Which voxel a point falls in, packed exactly into 21 bits per axis. floorf, not a cast, or the
-// cell straddling zero would be twice as wide as the rest. World coordinates are clamped to
-// +/-32000 mm, so 21 bits holds any VOXEL_MM down to about 1 mm. Bit 63 marks the slot used, so a
-// zero slot always means free.
-static inline uint64_t voxelKey(V3 p) {
-  int32_t vx = (int32_t)floorf(p.x / VOXEL_MM), vy = (int32_t)floorf(p.y / VOXEL_MM),
-          vz = (int32_t)floorf(p.z / VOXEL_MM);
-  return (1ULL << 63) | ((uint64_t)(vx & 0x1FFFFF) << 42) | ((uint64_t)(vy & 0x1FFFFF) << 21) |
-         (uint64_t)(vz & 0x1FFFFF);
+// Voxel size for a point this far from the sensor. The viewer's NovaProtocol.voxel_at has to agree.
+static inline int voxelLevel(float range) {
+  int l = 0;
+  while (l < VOXEL_LEVELS - 1 && range > VOXEL_NEAR_MM * (1 << l)) l++;
+  return l;
+}
+static inline float voxelSize(float range) { return VOXEL_MIN_MM * (1 << voxelLevel(range)); }
+
+// Which voxel a point falls in: 20 bits per axis, and the size level in 3 bits so that cells of
+// different sizes never match. floorf, not a cast, or the cell straddling zero would be twice as
+// wide as the rest. World coordinates are clamped to +/-32000 mm, so 20 bits is plenty. Bit 63
+// marks the slot used, so a zero slot always means free.
+static inline uint64_t voxelKey(V3 p, float range) {
+  const int level = voxelLevel(range);
+  const float size = VOXEL_MIN_MM * (1 << level);
+  int32_t vx = (int32_t)floorf(p.x / size), vy = (int32_t)floorf(p.y / size), vz = (int32_t)floorf(p.z / size);
+  return (1ULL << 63) | ((uint64_t)level << 60) | ((uint64_t)(vx & 0xFFFFF) << 40) |
+         ((uint64_t)(vy & 0xFFFFF) << 20) | (uint64_t)(vz & 0xFFFFF);
 }
 
 // Claim a point's voxel; true means it was already taken, so this point is a duplicate. Slots hold
 // the whole key rather than a hash of it, so distinct voxels can never be confused for each other
 // and no real point is ever dropped. Only the probe index is hashed. On a miss the slot that was
 // claimed comes back in *slot, so the point can hand its voxel back when it is overwritten.
-static bool voxelTaken(V3 p, uint32_t *slot) {
+static bool voxelTaken(V3 p, float range, uint32_t *slot) {
   *slot = VSLOT_NONE;
   if (!vhash) return false;
-  const uint64_t k = voxelKey(p);
+  const uint64_t k = voxelKey(p, range);
   uint32_t h = (uint32_t)(k ^ (k >> 32)) * 0x9e3779b1u;
   h ^= h >> 15;
   const uint32_t mask = (1u << VHASH_BITS) - 1;
@@ -443,7 +456,7 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   if (len(dlt) < max(15.0f, d * 0.01f)) return;
   // ...and anywhere this voxel is still filled by a point inside the window
   uint32_t slot = VSLOT_NONE;
-  if (dedup && voxelTaken(p, &slot)) { nDup = nDup + 1; return; }
+  if (dedup && voxelTaken(p, (float)d, &slot)) { nDup = nDup + 1; return; }
   lastAdded[ch] = p;
   int16_t c[3] = {(int16_t)constrain(p.x, -32000.f, 32000.f), (int16_t)constrain(p.y, -32000.f, 32000.f),
                   (int16_t)constrain(p.z, -32000.f, 32000.f)};
@@ -455,8 +468,6 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   q.refl = refl;
   q.vslot = slot;
   for (int k = 0; k < 3; k++) { if (c[k] < bbMin[k]) bbMin[k] = c[k]; if (c[k] > bbMax[k]) bbMax[k] = c[k]; }
-  if (refl < reflLo) reflLo = refl;
-  if (refl > reflHi) reflHi = refl;
   nPts = nPts + 1;
 }
 
@@ -703,8 +714,8 @@ V3 userPan = {0, 0, 0};       // world-mm offset of the view centre (two-finger 
 float userZoom = 1.0f;        // multiplies the auto-fit scale (pinch)
 const float VIEW_SPAN_MM = 3000.0f;  // default zoom: 3 m from screen edge to screen edge
 const float CAM_AZ0 = 0, CAM_EL0 = 89;  // default view: top-down, initial heading = up on screen
-// Point colour = distance from the LiDAR's current position: red (near) .. blue/violet (COLOR_RANGE_MM
-// and beyond). Indexed by squared distance so the render loop needs no sqrt.
+// Point colour = distance from the LiDAR's current position: red (near) .. blue (the furthest
+// surfaces, see fitScales). Indexed by distance squared, which saves a square root per point.
 const int DLUT_N = 1024;
 uint16_t dlut[DLUT_N];
 
@@ -716,7 +727,84 @@ static uint16_t hsv565(float h, float s, float v) {
   return RGB565((uint8_t)((r + m) * 255), (uint8_t)((g + m) * 255), (uint8_t)((b + m) * 255));
 }
 
-static float distHue(float t) { return min(t, 1.0f) * 270.0f; }  // 0 = red (near) .. 270 = violet (far)
+// The viewer's palettes, see palette.gdshaderinc: Turbo for distance, Inferno for reflectivity.
+static uint16_t rgb565f(float r, float g, float b) {
+  return RGB565((uint8_t)(constrain(r, 0.0f, 1.0f) * 255), (uint8_t)(constrain(g, 0.0f, 1.0f) * 255),
+                (uint8_t)(constrain(b, 0.0f, 1.0f) * 255));
+}
+static float poly(const float *c, int n, float x) {
+  float y = 0;
+  while (n--) y = y * x + c[n];
+  return y;
+}
+static uint16_t turbo(float x) {
+  static const float R[] = {0.13572138f, 4.61539260f, -42.66032258f, 132.13108234f, -152.94239396f, 59.28637943f};
+  static const float G[] = {0.09140261f, 2.19418839f, 4.84296658f, -14.18503333f, 4.27729857f, 2.82956604f};
+  static const float B[] = {0.10667330f, 12.64194608f, -60.58204836f, 110.36276771f, -89.90310912f, 27.34824973f};
+  return rgb565f(poly(R, 6, x), poly(G, 6, x), poly(B, 6, x));
+}
+static uint16_t inferno(float x) {
+  static const float R[] = {0.00021894f, 0.10651342f, 11.60249308f, -41.70399613f, 77.16293570f, -71.31942824f, 25.13112622f};
+  static const float G[] = {0.00165100f, 0.56395644f, -3.97285397f, 17.43639888f, -33.40235894f, 32.62606426f, -12.24266895f};
+  static const float B[] = {-0.01948090f, 3.93271239f, -15.94239411f, 44.35414520f, -81.80730926f, 73.20951986f, -23.07032500f};
+  return rgb565f(poly(R, 7, x), poly(G, 7, x), poly(B, 7, x));
+}
+static uint16_t distColor(float t) { return turbo(0.95f - 0.87f * min<float>(t, 1.0f)); }
+uint16_t rlut[256];  // the darkest end is left out: the background is black
+static uint16_t reflColor(float t) { return inferno(0.22f + 0.78f * t); }
+
+// log2 from the bits of the float, within 0.09. Once per point and frame, so it has to be cheap.
+static inline float fastLog2(float v) {
+  uint32_t b;
+  memcpy(&b, &v, 4);
+  return b * (1.0f / 8388608.0f) - 127.0f;
+}
+
+// Colour scales, stretched over what is in the cloud and leaving out its most extreme points.
+float distSpan = 3000.0f;           // mm, the far end of the distance colours
+float reflLo = 0, reflHi = 255;     // ends of the reflectivity colours
+float reflPerOctave = 0;            // change of refl per doubling of the distance, taken out again
+
+static void fitScales(V3 sp) {
+  static uint32_t at = 0;
+  if (millis() - at < SCALE_FIT_MS) return;
+  at = millis();
+  const uint32_t total = nPts, cnt = min<uint32_t>(total, MAXPTS);
+  if (cnt < 100) return;
+  const uint32_t step = cnt / 1000 + 1;
+  static uint16_t dh[160], rh[256];  // 100 mm bins, and 4-unit bins from -256
+  memset(dh, 0, sizeof(dh));
+  memset(rh, 0, sizeof(rh));
+  auto octave = [&](const Pt &q) {
+    float dx = q.x - sp.x, dy = q.y - sp.y, dz = q.z - sp.z;
+    return 0.5f * fastLog2(max<float>(dx * dx + dy * dy + dz * dz, 2500.0f));
+  };
+  // Far surfaces return less light. How much less is read off the cloud: the slope of refl over the
+  // distance, if the distances differ enough to tell. It can only fall.
+  float n = 0, mx = 0, my = 0, xx = 0, xy = 0;
+  for (uint32_t i = 0; i < cnt; i += step) { n++; mx += octave(pts[i]); my += pts[i].refl; }
+  mx /= n; my /= n;
+  for (uint32_t i = 0; i < cnt; i += step) {
+    float x = octave(pts[i]) - mx;
+    xx += x * x; xy += x * (pts[i].refl - my);
+  }
+  const float slope = xx / n > 0.05f ? constrain(xy / xx, -40.0f, 0.0f) : 0.0f;
+  for (uint32_t i = 0; i < cnt; i += step) {
+    float o = octave(pts[i]);
+    dh[min<int>((int)(exp2f(o) / 100.0f), 159)]++;
+    rh[constrain((int)((pts[i].refl - slope * o + 256.0f) / 4.0f), 0, 255)]++;
+  }
+  auto below = [&](const uint16_t *h, int bins, float share) {
+    float left = n * share;
+    for (int b = 0; b < bins; b++) if ((left -= h[b]) <= 0) return b;
+    return bins - 1;
+  };
+  distSpan += (max<float>((below(dh, 160, 0.98f) + 1) * 100.0f, 500.0f) - distSpan) * 0.5f;
+  float lo = below(rh, 256, 0.02f) * 4.0f - 256.0f, hi = (below(rh, 256, 0.98f) + 1) * 4.0f - 256.0f;
+  float more = max<float>(16.0f - (hi - lo), 0.0f) * 0.5f;
+  reflPerOctave = slope;
+  reflLo = lo - more; reflHi = hi + more;
+}
 
 // Colour modes (cycled by the colour button): distance from the LiDAR, surface orientation, reflectivity
 enum ColorMode { CM_DIST, CM_SURF, CM_REFL };
@@ -793,7 +881,9 @@ static void renderCloud() {
   V3 pivTarget = add(userPan, sp);  // the view follows the sensor as it moves
   pivot = add(pivot, mul(add(pivTarget, mul(pivot, -1)), 0.35f));
   const float cx = W / 2, cy = TOP + (H - TOP - BOT) / 2;
-  const float d2k = (DLUT_N - 1) / (COLOR_RANGE_MM * COLOR_RANGE_MM);
+  fitScales(sp);
+  const float d2k = (DLUT_N - 1) / (distSpan * distSpan);
+  const float reflK = 255.0f / (reflHi - reflLo);
 
   // precompute projection coefficients: sx = ax*x + ay*y + az*z + a0
   float s = viewScale;
@@ -803,16 +893,6 @@ static void renderCloud() {
   // perspective (sensor view): camera at the sensor origin, focal length in px
   const float fp = (W * 0.5f) / tanf(FOLLOW_HFOV_DEG * 0.5f * DEG_TO_RAD) * followZoom;
 
-  // reflectivity: stretch the cloud's observed range over the grey ramp
-  uint16_t rlut[256];
-  if (colorMode == CM_REFL) {
-    int lo = reflLo, hi = max<int>(reflHi, lo + 1);
-    for (int i = 0; i < 256; i++) {
-      float t = constrain((float)(i - lo) / (hi - lo), 0.0f, 1.0f);
-      uint8_t g = 50 + (uint8_t)(t * 205);
-      rlut[i] = RGB565(g, g, g);
-    }
-  }
   const ColorMode cm = colorMode;
 
   // splat sizing: world size = range * ray pitch, so the px size needs the point's depth either way
@@ -849,7 +929,10 @@ static void renderCloud() {
     }
     uint16_t col;
     if (cm == CM_SURF) col = nlut[q.nrm];
-    else if (cm == CM_REFL) col = rlut[q.refl];
+    else if (cm == CM_REFL) {
+      float v = q.refl - reflPerOctave * 0.5f * fastLog2(max<float>(d2, 2500.0f));
+      col = rlut[(int)constrain((v - reflLo) * reflK, 0.0f, 255.0f)];
+    }
     else {
       int li = (int)(d2 * d2k);
       col = dlut[li < DLUT_N ? li : DLUT_N - 1];
@@ -862,8 +945,9 @@ static void renderCloud() {
     }
     // ray spacing sets the gap to close, but dedup puts the samples on a voxel grid, so close in
     // the splat must still cover a whole cell or near surfaces break up into a lattice
-    float wsz = sqrtf(d2) * rayPitch;
-    if (dd) wsz = max(wsz, VOXEL_MM);
+    const float range = sqrtf(d2);
+    float wsz = range * rayPitch;
+    if (dd) wsz = max(wsz, voxelSize(range));
     int half = (int)(SPLAT_GAIN * 0.5f * wsz * pxScale);
     half = constrain(half, 1, SPLAT_MAX_PX);
     // cull on the splat's extent, not its centre, so edge points still cover the border
@@ -928,7 +1012,7 @@ static void renderCloud() {
     if (cm == CM_DIST) {
       for (int i = 0; i < lw; i++) gfx->drawFastVLine(lx + i, ly, 5, dlut[(int)((float)i * i / ((lw - 1) * (lw - 1)) * (DLUT_N - 1))]);
       label(lx, "0");
-      snprintf(line, sizeof(line), "%.0f m", COLOR_RANGE_MM / 1000);
+      snprintf(line, sizeof(line), "%.1f m", distSpan / 1000);
       label(lx + lw - (int)strlen(line) * 6, line);
     } else if (cm == CM_SURF) {
       gfx->fillRect(lx, ly, 14, 5, surfColor(v3(0, 0, 1)));
@@ -938,7 +1022,7 @@ static void renderCloud() {
       label(lx + 19, "dn");
       label(lx + 51, "walls");
     } else {
-      for (int i = 0; i < lw; i++) { uint8_t g = 50 + i * 205 / (lw - 1); gfx->drawFastVLine(lx + i, ly, 5, RGB565(g, g, g)); }
+      for (int i = 0; i < lw; i++) gfx->drawFastVLine(lx + i, ly, 5, rlut[i * 255 / (lw - 1)]);
       label(lx, "low");
       label(lx + lw - 24, "high");
     }
@@ -1038,6 +1122,7 @@ static void renderCloud() {
 
 // ------------------------------------------------------------------ setup / loop
 void setup() {
+  Serial.setTxBufferSize(STREAM_TX_BUF);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(10);  // streaming must never stall rendering if the viewer stops reading
   pinMode(BOOT_BTN, INPUT_PULLUP);
@@ -1050,7 +1135,8 @@ void setup() {
   zbuf = (uint16_t *)ps_malloc((size_t)W * H * sizeof(uint16_t));  // splats fall back to dots without it
   vhash = (uint64_t *)ps_calloc((size_t)1u << VHASH_BITS, sizeof(uint64_t));  // no dedup without it
   for (int i = 0; i < 256; i++) nlut[i] = surfColor(decNormal(i));
-  for (int i = 0; i < DLUT_N; i++) dlut[i] = hsv565(distHue(sqrtf((float)i / (DLUT_N - 1))), 0.9f, 1.0f);
+  for (int i = 0; i < DLUT_N; i++) dlut[i] = distColor(sqrtf((float)i / (DLUT_N - 1)));
+  for (int i = 0; i < 256; i++) rlut[i] = reflColor(i / 255.0f);
 
   Wire.begin(IIC_SDA, IIC_SCL);
   tcaWrite(0x01, 0x00);
@@ -1210,8 +1296,8 @@ void loop() {
                   (int)touch2Y, camAz, camEl, userZoom, userPan.x, userPan.y, userPan.z);
     {
       uint32_t kept = nPts, dup = nDup, seen = kept + dup, live = min<uint32_t>(kept, MAXPTS);
-      Serial.printf("dedup=%d voxel=%.0fmm live=%u/%u kept=%u dropped=%u of %u (%.0f%% dropped)\n", (int)dedup,
-                    VOXEL_MM, (unsigned)live, (unsigned)MAXPTS, (unsigned)kept, (unsigned)dup, (unsigned)seen,
+      Serial.printf("dedup=%d voxel=%.0f-%.0fmm live=%u/%u kept=%u dropped=%u of %u (%.0f%% dropped)\n", (int)dedup,
+                    VOXEL_MIN_MM, VOXEL_MIN_MM * (1 << (VOXEL_LEVELS - 1)), (unsigned)live, (unsigned)MAXPTS, (unsigned)kept, (unsigned)dup, (unsigned)seen,
                     seen ? 100.0f * dup / seen : 0.0f);
     }
     Serial.printf("state=%d pts=%u yaw=%.1f pitch=%.1f hz=%.1f bad=%u frame=%ums up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n",

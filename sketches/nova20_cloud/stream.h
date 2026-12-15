@@ -8,23 +8,28 @@
 // human-readable logs are silenced so the port carries nothing but frames.
 #pragma once
 
+#include "hal/usb_serial_jtag_ll.h"
+
 #define STREAM_MAGIC0 0xA5
 #define STREAM_MAGIC1 0x5A
-#define STREAM_PROTO 1
+#define STREAM_PROTO 2
 
-#define PKT_HELLO 0x01   // u8 proto, u8 nch, u16 voxel_mm, u32 capacity, u16 retain_sec
+#define PKT_HELLO 0x01   // u8 proto, u8 nch, u16 voxel_mm, u32 capacity, u16 retain_sec, u16 voxel_near_mm, u8 voxel_levels
 #define PKT_POINTS 0x02  // u32 t_ms, u32 first_index, u16 count, count x {i16 x,y,z; u8 nrm; u8 refl}
 #define PKT_POSE 0x03    // u32 t_ms, i16 pos[3] mm, i16 fwd[3] + i16 up[3] x32767, u16 scan_hz x10, u8 flags
 #define PKT_CLEAR 0x04   // u32 t_ms
 
-#define STREAM_PTS_PER_PKT 64  // 64 x 8 B + 11 B of framing = 523 B, a comfortable USB write
+#define STREAM_PTS_PER_PKT 64  // 64 x 8 B + 16 B around them = 528 B, a comfortable USB write
+#define STREAM_PTS_OVERHEAD 16 // 5 B header, 10 B before the points, 1 B crc
+#define STREAM_POSE_BYTES 31   // a whole POSE frame
+#define STREAM_TX_BUF 2048     // the default of 256 B holds less than one full POINTS frame
 #define STREAM_POSE_MS 33      // pose at ~30 Hz
 
 static uint32_t txCursor = 0;   // index of the next point to send, in nPts units
 static uint32_t txLost = 0;     // points deleted from the ring before we got to send them
 
 // ---- little-endian packing into a scratch frame
-static uint8_t txBuf[11 + STREAM_PTS_PER_PKT * 8];
+static uint8_t txBuf[STREAM_PTS_OVERHEAD + STREAM_PTS_PER_PKT * 8];
 static size_t txLen = 0;
 
 static inline void putU8(uint8_t v) { txBuf[txLen++] = v; }
@@ -58,9 +63,11 @@ static void sendHello() {
   frameBegin(PKT_HELLO);
   putU8(STREAM_PROTO);
   putU8(NCH);
-  putU16((uint16_t)VOXEL_MM);
+  putU16((uint16_t)VOXEL_MIN_MM);
   putU32(MAXPTS);
   putU16(RETAIN_SEC);
+  putU16((uint16_t)VOXEL_NEAR_MM);
+  putU8(VOXEL_LEVELS);
   frameEnd();
 }
 
@@ -99,6 +106,20 @@ static uint16_t sendPoints(uint32_t from, uint16_t count) {
   return count;
 }
 
+// The USB driver (HWCDC in core 3.2.0) sends its buffer from an interrupt that fires when the host
+// has taken the last packet. That interrupt can get lost, for example on a hiccup of the USB
+// connection, and after that only another write sets it off again. We only write when there is room,
+// so a full buffer would never empty and the stream would stop for good. If nothing has left a
+// buffer that is in use since the last call, set the interrupt off by hand. Harmless otherwise.
+static void streamUnstick(int room) {
+  static int lastRoom = STREAM_TX_BUF;
+  if (room < STREAM_TX_BUF && room <= lastRoom) {
+    usb_serial_jtag_ll_txfifo_flush();
+    usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+  }
+  lastRoom = room;
+}
+
 // Called every loop() iteration. Never blocks: it only writes what the USB TX buffer can take, so
 // a viewer that stalls (or is not there at all) costs frames, not frame rate. Points that age out
 // of the ring before being sent are counted in txLost and show up as a jump in first_index.
@@ -111,7 +132,9 @@ static void streamService() {
   static uint32_t poseAt = 0;
 
   if (!streamMode) { wasOn = false; return; }
-  if (Serial.availableForWrite() < 32) return;
+  const int free = Serial.availableForWrite();
+  streamUnstick(free);
+  if (free < 64) return;  // HELLO and CLEAR have to fit
 
   uint32_t n = nPts;
   // 'S' restarts the session even when already streaming: the viewer behind it may be a new one that
@@ -133,18 +156,22 @@ static void streamService() {
     n = nPts;
   }
 
+  // The cloud was wiped just as a session started, and that request was lost: start over.
+  if (txCursor > n) txCursor = 0;
+
   uint32_t oldest = n > MAXPTS ? n - MAXPTS : 0;
   if (txCursor < oldest) { txLost += oldest - txCursor; txCursor = oldest; }
 
   while (txCursor < n) {
-    int room = Serial.availableForWrite() - 11;
+    // Only whole frames: what does not fit makes the driver wait, then drop bytes.
+    int room = Serial.availableForWrite() - STREAM_PTS_OVERHEAD;
     if (room < 8) break;
     uint32_t fits = min<uint32_t>(room / 8, STREAM_PTS_PER_PKT);
     uint32_t count = min<uint32_t>(n - txCursor, fits);
     txCursor += sendPoints(txCursor, (uint16_t)count);
   }
 
-  if (millis() - poseAt >= STREAM_POSE_MS && Serial.availableForWrite() > 32) {
+  if (millis() - poseAt >= STREAM_POSE_MS && Serial.availableForWrite() >= STREAM_POSE_BYTES) {
     poseAt = millis();
     sendPose();
   }
