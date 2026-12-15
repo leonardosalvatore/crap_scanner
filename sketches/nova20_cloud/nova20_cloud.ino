@@ -21,12 +21,19 @@
 //        LiDAR direction, reset the view.
 //        DIST/SURF/REFL button = point colour: distance from the LiDAR, surface orientation
 //        (normal estimated at capture from neighbouring rays), or reflectivity (signal strength).
-// Serial 't' = position tracking (experimental): the accelerometer is double-integrated so the
-//        sensor origin moves through the world; velocity is zeroed whenever the board is still.
+// Serial 't' = position tracking: the accelerometer is double-integrated so the sensor origin
+//        moves through the world. DISABLED (TRACK_POS 0): the integration drifts far enough to
+//        smear the cloud, so the sensor stays at the origin and only orientation is used.
+//        The accelerometer still feeds the Mahony filter as the gravity reference.
 // Serial 'v' = point shape: 2x2 dots, or squares sized to the ray spacing at each point's range
 //        (depth-tested, so near surfaces stay in front). Tune with SPLAT_GAIN / SPLAT_MAX_PX.
 // Serial 'd' = duplicate removal: keep at most one point per VOXEL_MM cell, so sweeping the same
 //        wall again adds nothing. Clears the cloud, since the two modes only compare from empty.
+// Serial 's' = stream the cloud to the Godot viewer in godot/src as binary frames (stream.h).
+//        The logs below go quiet while it runs so the port carries nothing but frames.
+//        's' toggles, for use by hand; the viewer sends 'S' = start and 'X' = stop, which mean
+//        the same thing whatever state a previous viewer left the stream in.
+// The cloud itself is a rolling RETAIN_SEC window: once full, each new point deletes the oldest.
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -52,17 +59,27 @@
 #define RAY_PITCH_DEG (40.0f / 19.0f)  // angle between adjacent fan channels (see onLidarFrame)
 #define SPLAT_GAIN 1.0f           // splat size vs. the ray spacing at that range: 1 = just closes the gap
 #define SPLAT_MAX_PX 5            // half-extent cap in px; the whole cloud is redrawn every frame
-#define MAXPTS 100000             // ring buffer, 6 B/point in PSRAM
+// The cloud is a rolling window: once full, every new point deletes the oldest one. The size is
+// RETAIN_SEC at the fastest the sensor could possibly fill it, which is one point per channel per
+// scan. The NOVA 20 measures about 10 scans/s (the "hz=" field in the log), so SCAN_HZ_MAX leaves
+// double headroom; at the real rate, or with rays missing or the device held still, the same
+// buffer reaches much further back than RETAIN_SEC.
+#define RETAIN_SEC 10
+#define SCAN_HZ_MAX 20
+#define MAXPTS (RETAIN_SEC * SCAN_HZ_MAX * NCH)
 #define MIN_DIST_MM 30
 // Duplicate removal: the cloud keeps at most one point per voxel, so re-scanning a surface costs
 // nothing. 50 mm is about the ray spacing at 1.4 m, below which the sensor cannot resolve anyway.
 #define VOXEL_MM 50.0f
-#define VHASH_BITS 18             // 262144 slots x 8 B = 2 MB in PSRAM, ~0.38 load at MAXPTS
+#define VHASH_BITS 14             // 16384 slots x 8 B = 128 kB in PSRAM, ~0.24 load at MAXPTS
 #define VHASH_PROBES 8            // linear probing; a crowded run keeps the point rather than drop it
+#define VHASH_TOMB 1ULL           // released slot: still probed through, but free to reuse (real keys set bit 63)
+#define VSLOT_NONE 0xFFFFFFFFu    // a point that claimed no voxel
 #define KP 1.0f                   // Mahony gains
 #define KI 0.02f
 #define KP_MOVING 0.05f           // Mahony gain while tracking position and moving: a hand move's
                                   //   acceleration must not be mistaken for a tilt
+#define TRACK_POS 0               // 1 re-enables accelerometer position tracking (serial 't')
 #define VEL_MAX_MMS 1500.0f
 #define STILL_GYRO_DPS 2.5f       // stillness (zero-velocity update): rotation rate and accel jitter
 #define STILL_ACC_G 0.008f        //   (change vs. its 0.25 s average) below these, hand-held...
@@ -231,6 +248,7 @@ struct Pt {
   int16_t x, y, z;  // world mm
   uint8_t nrm;      // surface normal, octahedral-encoded (4+4 bits), facing the sensor
   uint8_t refl;     // reflectivity: 16 * log2(signal strength + 1)
+  uint32_t vslot;   // voxel-hash slot this point claimed, released when it is overwritten
 };
 Pt *pts = nullptr;
 uint64_t *vhash = nullptr;         // voxel occupancy, 0 = free, else the voxel's packed key
@@ -257,7 +275,7 @@ volatile bool resetReq = false;  // reset button: clear cloud, zero position, he
 volatile bool recording = true;  // false = paused: live rays still shown, nothing added to the cloud
 volatile uint32_t calMsgUntil = 0;
 volatile bool notFlat = false;
-volatile bool trackPos = false;      // accelerometer position tracking on/off (serial 't')
+volatile bool trackPos = false;      // accelerometer position tracking on/off (serial 't', TRACK_POS)
 V3 sensorPos = {0, 0, 0};            // world mm, IMU / board centre (only moves while trackPos)
 V3 lidarPos = {0, 0, 0};             // world mm, LiDAR origin = sensorPos + rotated lever arm
 V3 sensorVel = {0, 0, 0};            // mm/s
@@ -271,16 +289,24 @@ volatile bool zeroPosReq = false;    // serial 'z': zero position + velocity, ke
 // Overlapping splats need a depth test, otherwise a far surface drawn later paints over a near one.
 volatile bool splatMode = true;
 uint16_t *zbuf = nullptr;            // view-axis depth per pixel, 2 mm units biased by 32768
+// Serial 's': stream the cloud to the Godot viewer as binary frames (see stream.h). The chatty
+// human-readable logs go quiet while it runs, so the port carries nothing but frames.
+volatile bool streamMode = false;
+volatile bool streamStartReq = false;  // serial 'S': greet a newly connected viewer, even if already streaming
+volatile bool streamClearReq = false;  // the cloud was wiped: tell the viewer to drop its copy
 
 static void clearCloud() {
   nPts = 0;
   nDup = 0;
+  streamClearReq = true;
   if (vhash) memset(vhash, 0, (size_t)(1u << VHASH_BITS) * sizeof(uint64_t));
   sensorPos = sensorVel = v3(0, 0, 0);
   for (int i = 0; i < 3; i++) { bbMin[i] = 0; bbMax[i] = 0; }
   for (int i = 0; i < NCH; i++) liveValid[i] = false;
   reflLo = 255; reflHi = 0;
 }
+
+#include "stream.h"
 
 // Unit normal <-> 1 byte, octahedral mapping with 4 bits per coordinate (~10 deg resolution)
 static uint8_t encNormal(V3 n) {
@@ -326,21 +352,44 @@ static inline uint64_t voxelKey(V3 p) {
 
 // Claim a point's voxel; true means it was already taken, so this point is a duplicate. Slots hold
 // the whole key rather than a hash of it, so distinct voxels can never be confused for each other
-// and no real point is ever dropped. Only the probe index is hashed.
-static bool voxelTaken(V3 p) {
+// and no real point is ever dropped. Only the probe index is hashed. On a miss the slot that was
+// claimed comes back in *slot, so the point can hand its voxel back when it is overwritten.
+static bool voxelTaken(V3 p, uint32_t *slot) {
+  *slot = VSLOT_NONE;
   if (!vhash) return false;
   const uint64_t k = voxelKey(p);
   uint32_t h = (uint32_t)(k ^ (k >> 32)) * 0x9e3779b1u;
   h ^= h >> 15;
   const uint32_t mask = (1u << VHASH_BITS) - 1;
   uint32_t i = h & mask;
+  uint32_t tomb = VSLOT_NONE;
   for (int n = 0; n < VHASH_PROBES; n++) {
     uint64_t s = vhash[i];
-    if (s == 0) { vhash[i] = k; return false; }
-    if (s == k) return true;
+    if (s == VHASH_TOMB) {
+      if (tomb == VSLOT_NONE) tomb = i;  // reusable, but keep probing: the key may be further along
+    } else if (s == 0) {
+      uint32_t t = tomb == VSLOT_NONE ? i : tomb;
+      vhash[t] = k;
+      *slot = t;
+      return false;
+    } else if (s == k) {
+      return true;
+    }
     i = (i + 1) & mask;
   }
+  if (tomb != VSLOT_NONE) { vhash[tomb] = k; *slot = tomb; return false; }
   return false;  // crowded run: keep the point, a stray duplicate beats losing a real one
+}
+
+// Hand a voxel back when its point falls out of the rolling window, so the surface can be scanned
+// again. A slot in the middle of a probe run has to stay occupied as a tombstone or the run would
+// break; one at the end can go fully free, and so can the tombstones that led up to it.
+static void voxelRelease(uint32_t slot) {
+  if (!vhash || slot == VSLOT_NONE) return;
+  const uint32_t mask = (1u << VHASH_BITS) - 1;
+  if (vhash[(slot + 1) & mask] != 0) { vhash[slot] = VHASH_TOMB; return; }
+  vhash[slot] = 0;
+  for (uint32_t i = (slot - 1) & mask; vhash[i] == VHASH_TOMB; i = (i - 1) & mask) vhash[i] = 0;
 }
 
 // Surface normal from two tangents: along the fan (neighbouring channel in this scan) and along the
@@ -392,20 +441,19 @@ static void onLidarFrame(uint8_t ch, uint16_t d, uint16_t peak) {
   // skip near-duplicates when the device is still
   V3 dlt = add(p, mul(lastAdded[ch], -1));
   if (len(dlt) < max(15.0f, d * 0.01f)) return;
-  // ...and anywhere this voxel was already filled, however long ago or from whichever channel
-  if (dedup) {
-    if (voxelTaken(p)) { nDup = nDup + 1; return; }
-    // one point per voxel, so wrapping would strand voxels whose point had been overwritten
-    if (nPts >= MAXPTS) return;
-  }
+  // ...and anywhere this voxel is still filled by a point inside the window
+  uint32_t slot = VSLOT_NONE;
+  if (dedup && voxelTaken(p, &slot)) { nDup = nDup + 1; return; }
   lastAdded[ch] = p;
   int16_t c[3] = {(int16_t)constrain(p.x, -32000.f, 32000.f), (int16_t)constrain(p.y, -32000.f, 32000.f),
                   (int16_t)constrain(p.z, -32000.f, 32000.f)};
   uint8_t refl = (uint8_t)min(255.0f, 16.0f * log2f((float)peak + 1));
   Pt &q = pts[nPts % MAXPTS];
+  if (nPts >= MAXPTS) voxelRelease(q.vslot);  // this slot holds the oldest point: it is being deleted now
   q.x = c[0]; q.y = c[1]; q.z = c[2];
   q.nrm = encNormal(n);
   q.refl = refl;
+  q.vslot = slot;
   for (int k = 0; k < 3; k++) { if (c[k] < bbMin[k]) bbMin[k] = c[k]; if (c[k] > bbMax[k]) bbMax[k] = c[k]; }
   if (refl < reflLo) reflLo = refl;
   if (refl > reflHi) reflHi = refl;
@@ -434,6 +482,7 @@ static void sensorTask(void *) {
       onLidarFrame(buf[7], buf[2] | (buf[3] << 8), buf[4] | (buf[5] << 8));
       if (buf[7] == NCH - 1) {
         scanCount++;
+        if (streamMode) continue;
         // per-scan channel strip for debugging: ch0 ... ch19, '#' <40cm, '+' <1m, '.' farther, ' ' none
         char strip[NCH + 1];
         for (int c = 0; c < NCH; c++) {
@@ -579,7 +628,7 @@ static void sensorTask(void *) {
         }
         stillPrev = still;
         lidarPos = add(sensorPos, rotBW(lidarOffB));
-        if (imuLog) {
+        if (imuLog && !streamMode) {
           // I ms lin(0.1 mg, world, raw) gyroLP(0.1 dps) jitLP(0.1 mg) still vel(mm/s) pos(mm)
           Serial.printf("I %lu %d %d %d %d %d %d %d %d %d %d %d %d\n", (unsigned long)millis(), (int)(lin.x * 1e4f),
                         (int)(lin.y * 1e4f), (int)(lin.z * 1e4f), (int)(gyroLP * 10), (int)(jitLP * 1e4f),
@@ -990,6 +1039,7 @@ static void renderCloud() {
 // ------------------------------------------------------------------ setup / loop
 void setup() {
   Serial.begin(115200);
+  Serial.setTxTimeoutMs(10);  // streaming must never stall rendering if the viewer stops reading
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
   Serial1.setRxBufferSize(4096);
@@ -1115,20 +1165,25 @@ static void handleGestures() {
 }
 
 // Serial commands: t = toggle position tracking, z = zero position, l = toggle "I" log, c = clear cloud,
-// m = cycle colour mode, v = toggle range-sized splats
+// m = cycle colour mode, v = toggle range-sized splats, s = toggle the binary stream to the viewer,
+// S / X = start / stop that stream
 static void handleSerial() {
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == 't') trackPos = !trackPos;
+    if (c == 't') trackPos = TRACK_POS ? !trackPos : false;
     else if (c == 'z') zeroPosReq = true;
     else if (c == 'l') imuLog = !imuLog;
     else if (c == 'c') clearReq = true;
     else if (c == 'm') colorMode = (ColorMode)((colorMode + 1) % 3);
     else if (c == 'v') splatMode = !splatMode;
     else if (c == 'd') { dedup = !dedup; clearReq = true; }  // comparable only from a fresh cloud
+    else if (c == 's') streamMode = !streamMode;
+    else if (c == 'S') { streamStartReq = true; streamMode = true; }
+    else if (c == 'X') streamMode = false;
     else continue;
-    Serial.printf("CMD %c track=%d log=%d splat=%d dedup=%d\n", c, (int)trackPos, (int)imuLog,
-                  (int)splatMode, (int)dedup);
+    if (streamMode) continue;  // the viewer is reading frames: no prose on the wire
+    Serial.printf("CMD %c track=%d log=%d splat=%d dedup=%d stream=%d\n", c, (int)trackPos, (int)imuLog,
+                  (int)splatMode, (int)dedup, (int)streamMode);
   }
 }
 
@@ -1140,8 +1195,10 @@ void loop() {
   if (state == RUNNING) renderCloud();
   else { renderCalScreen(); delay(50); }
 
+  streamService();
+
   static uint32_t dbg = 0;
-  if (millis() - dbg > 2000) {
+  if (!streamMode && millis() - dbg > 2000) {
     dbg = millis();
     char nearBuf[128] = "";
     for (int c = 0; c < NCH; c++)
@@ -1152,9 +1209,9 @@ void loop() {
                   (unsigned)touchIrqs, (unsigned)touchReads, (int)touchN, (int)touchX, (int)touchY, (int)touch2X,
                   (int)touch2Y, camAz, camEl, userZoom, userPan.x, userPan.y, userPan.z);
     {
-      uint32_t kept = nPts, dup = nDup, seen = kept + dup;
-      Serial.printf("dedup=%d voxel=%.0fmm kept=%u dropped=%u of %u (%.0f%% dropped)\n", (int)dedup,
-                    VOXEL_MM, (unsigned)kept, (unsigned)dup, (unsigned)seen,
+      uint32_t kept = nPts, dup = nDup, seen = kept + dup, live = min<uint32_t>(kept, MAXPTS);
+      Serial.printf("dedup=%d voxel=%.0fmm live=%u/%u kept=%u dropped=%u of %u (%.0f%% dropped)\n", (int)dedup,
+                    VOXEL_MM, (unsigned)live, (unsigned)MAXPTS, (unsigned)kept, (unsigned)dup, (unsigned)seen,
                     seen ? 100.0f * dup / seen : 0.0f);
     }
     Serial.printf("state=%d pts=%u yaw=%.1f pitch=%.1f hz=%.1f bad=%u frame=%ums up=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)\n",
