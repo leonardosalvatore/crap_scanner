@@ -6,7 +6,7 @@
 #   ./run.sh --sim   play a simulated scan, no scanner needed
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/godot"
 
 ./get_godot.sh
 

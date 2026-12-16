@@ -40,7 +40,7 @@ var _dots_mat := ShaderMaterial.new()
 var _voxels_mat := ShaderMaterial.new()
 var _mm: MultiMesh
 var _surface := preload("res://scripts/surface.gd").new()
-var _surfaced := 0  # points handed to the surface so far; it is only fed while it is shown
+var _surfaced := 0  # points handed to the surface so far. Hidden or not: the beams end on it
 
 
 func _ready() -> void:
@@ -124,7 +124,6 @@ func set_render_mode(mode: Render) -> void:
 		return
 	render_mode = mode
 	_apply_render_mode()
-	_feed_surface()
 
 
 func show_net(on: bool) -> void:
@@ -267,7 +266,7 @@ func _instance_xform(i: int) -> Transform3D:
 
 
 func _feed_surface() -> void:
-	if render_mode != Render.SURFACE or _surfaced == count:
+	if _surfaced == count:
 		return
 	var sizes := PackedFloat32Array()
 	for i in range(_surfaced, count):
@@ -281,6 +280,11 @@ func _feed_surface() -> void:
 # with several sizes it uses the second and averages the smallest ones.
 func voxel_size() -> float:
 	return _voxel_m * 2 if _levels > 1 else _voxel_m
+
+
+# See surface.gd.
+func hits(from: Vector3, dirs: PackedVector3Array, limit: float) -> PackedFloat32Array:
+	return _surface.hits(from, dirs, limit)
 
 
 func point(i: int) -> Vector3:

@@ -1,5 +1,5 @@
 ; Engine configuration file.
-; Run with ../run.sh (which downloads the engine first if needed).
+; Run with ../../run.sh (which downloads the engine first if needed).
 
 config_version=5
 

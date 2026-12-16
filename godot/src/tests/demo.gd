@@ -13,6 +13,7 @@ func _run() -> void:
 	var m = load("res://scenes/main.tscn").instantiate()
 	root.add_child(m)
 	await process_frame
+	m.get_node("%Aim").fan_upright = true  # as the simulated one is
 	var sim = load("res://tests/sim.gd").new()
 	sim.objects = [
 		{"type": "box", "center": Vector3(-0.8, -0.9, -1.4), "size": Vector3(0.5, 0.6, 0.4), "yaw": 0.5},
@@ -43,7 +44,7 @@ func _run() -> void:
 				m.sensor.look_at(sim.aims[scan])
 			while at < due:
 				var c := mini(64, due - at)
-				m.cloud.add_points(_pack(sim, at, c), c, Vector3.ZERO)
+				m.cloud.add_points(pack(sim, at, c), c, Vector3.ZERO)
 				at += c
 		print("scan complete: %d points" % m.cloud.count)
 		while m.cloud.count > 0:
@@ -51,7 +52,7 @@ func _run() -> void:
 
 
 # The scanner's own point format, see protocol.gd.
-func _pack(sim, at: int, c: int) -> PackedByteArray:
+static func pack(sim, at: int, c: int) -> PackedByteArray:
 	var b := PackedByteArray()
 	b.resize(c * 8)
 	for i in c:

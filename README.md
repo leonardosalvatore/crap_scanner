@@ -314,7 +314,6 @@ desktop viewer that reads the cloud over the USB cable and keeps the whole sessi
 camera you can fly around it.
 
 ```bash
-cd godot
 ./run.sh          # downloads the engine on first run, then opens the viewer
 ./run.sh -e       # open the project in the Godot editor instead
 ./run.sh --sim    # play a simulated scan, no scanner needed
@@ -336,9 +335,11 @@ when you disconnect. The panel shows the point count, the arrival rate, the scan
 
 The window shows the scan twice. The **left** half watches it from behind and above the scanner,
 following what is being scanned and staying inside the walls found so far. Drag or use the arrow
-keys to turn it, right-drag or WASD to slide it. The **right** half rides on the scanner and looks
+keys to turn it, right-drag or WASD to slide it. It also shows where the scanner points: its 20
+laser beams in red, and what the right half sees as a see-through blue pyramid. The
+beams end on the scanned surface, and run 8 m where nothing is known yet. The **right** half rides on the scanner and looks
 along its beam, like the device's own sensor view. The wheel zooms either one, and **Reset view**
-undoes all of that.
+undoes all of that. **R** steps through the render modes and **C** through the colours.
 
 | Colour by | What it shows |
 |---|---|
@@ -355,8 +356,10 @@ The surface code is in `scripts/surface_grid.gd`. `FLAT_MM` there sets how flat 
 to be merged: raise it for fewer, larger triangles. It is tested against a simulated scanner:
 
 ```bash
+cd godot
 ./godot --headless --path src -s tests/test_surface.gd
 ./godot --headless --path src -s tests/test_colour.gd
+./godot --headless --path src -s tests/test_aim.gd
 ```
 
 Godot has no serial API, and its `FileAccess` refuses to open a character device, so

@@ -47,6 +47,8 @@ func _ready() -> void:
 	auto_camera.sensor = sensor
 	auto_camera.cloud = cloud
 	sensor_camera.sensor = sensor
+	%Aim.camera = sensor_camera
+	%Aim.cloud = cloud
 	# Both halves look into the same world, and the window itself has nothing to draw in 3D.
 	var world := get_viewport().find_world_3d()
 	for half: SubViewport in [auto_camera.get_parent(), sensor_camera.get_parent()]:
@@ -125,6 +127,22 @@ func _on_render_selected(index: int) -> void:
 
 func _on_colour_selected(index: int) -> void:
 	cloud.set_colour_mode(index as int)
+
+
+# R goes through the render modes and C through the colours, as picking the next one in the list.
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event.pressed or event.echo or event.get_modifiers_mask() != 0:
+		return
+	match event.keycode:
+		KEY_R:
+			_on_render_selected(_select_next(render_list))
+		KEY_C:
+			_on_colour_selected(_select_next(colour_list))
+
+
+static func _select_next(list: OptionButton) -> int:
+	list.select((list.selected + 1) % list.item_count)
+	return list.selected
 
 
 func _on_reset_view_pressed() -> void:

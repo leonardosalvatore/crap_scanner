@@ -78,6 +78,32 @@ func is_busy() -> bool:
 	return b
 
 
+# How far each ray goes before it meets the surface, or INF. The engine makes a search tree for a
+# mesh the first time it is asked, so only the chunks that rays actually reach cost anything.
+func hits(from: Vector3, dirs: PackedVector3Array, limit: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(dirs.size())
+	out.fill(INF)
+	for node: MeshInstance3D in _meshes.values():
+		if node.mesh == null:
+			continue
+		var box: AABB = node.mesh.get_aabb().grow(0.001)
+		var tree: TriangleMesh = null
+		for i in dirs.size():
+			if box.intersects_segment(from, from + dirs[i] * minf(limit, out[i])) == null:
+				continue
+			if tree == null:
+				tree = node.mesh.generate_triangle_mesh()
+				if tree == null:
+					break
+			var hit := tree.intersect_ray(from, dirs[i])
+			if not hit.is_empty():
+				var d := from.distance_to(hit["position"])
+				if d <= limit:
+					out[i] = minf(out[i], d)
+	return out
+
+
 func materials() -> Array[ShaderMaterial]:
 	return [_mat, _net_mat]
 
