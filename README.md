@@ -6,7 +6,7 @@ uses the board's IMU to work out where each ray is pointing, and draws a live 3D
 the AMOLED screen. It can also stream the cloud over USB to a **Godot desktop viewer** that keeps
 the whole session and renders it as dots, voxels or shaded triangles.
 
-**Online demos:** https://www.youtube.com/watch?v=nCVPLip8-nk
+**Online demos:** https://www.youtube.com/shorts/PyxGydQC7p0
 
 This README is a step-by-step tutorial: wire it, install the tools, test each part on its own,
 configure, flash, calibrate, scan, tune, and view it on a desktop.
