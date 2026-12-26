@@ -59,7 +59,9 @@ collapses and landing as the first sample of the spike.
   the range to 8 or 16 g, at the cost of a coarser gravity reference for the Mahony filter.
 - `configGyroscope(GYR_RANGE_512DPS, ...)`: 512 dps is 1.4 turns a second, which a tumbling board
   passes easily. Over the range the gyro saturates, the orientation is lost mid-flight, and with it
-  every ray's direction. Throw mode needs 1024 or 2048 dps.
+  every ray's direction. Throw mode wants the sensor's widest, `GYR_RANGE_1024DPS` - and that is
+  only 2.8 turns a second, so a throw may have to be a gentle lob rather than a spinning one. How
+  much spin a throw actually has is the first thing `throw_probe` answers.
 - **No gravity reference exists in free fall.** The Mahony filter must drop to gyro only (KP = 0)
   between lift-off and landing, or it will steer the attitude towards a 0 g vector, and re-acquire
   once the device is at rest again.
@@ -89,9 +91,11 @@ collapses and landing as the first sample of the spike.
   overlap. That overlap is the real test of the whole idea.
 
 ## Experiments first, in this order
-1. `sketches/imu_probe` at 16 g and 2048 dps, logging \|a\| and \|gyro\| while the board is dropped a
-   few centimetres onto a cushion. Does free fall read a clean 0 g, and where do the push and impact
-   peaks really sit? This sets every threshold above.
+1. **`sketches/throw_probe`** (written, not yet run): 16 g at 1 kHz and 1024 dps with both low-pass
+   filters off, watching for `REST -> PUSH -> FLIGHT -> IMPACT` and printing the airtime, the apex it
+   implies, the push and impact peaks, the spin, and a dump of the samples around the flight. Start
+   by dropping the board a few centimetres onto a cushion: does free fall read a clean 0 g, and
+   where do the peaks really sit? This sets every threshold above.
 2. Airtime against a tape measure: throw it straight up beside a marked wall and compare
    `g T^2 / 8` with where it got to. The LiDAR's own reading of the ceiling is a second, independent
    check.
