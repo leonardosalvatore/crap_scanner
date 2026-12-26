@@ -22,7 +22,9 @@
 #define PUSH_G 2.0f        // the hand's shove, looked for just before free fall starts
 #define FALL_G 0.25f       // below this the device is falling...
 #define FALL_MS 80         // ...and must stay there this long, so a wrist flick does not count
-#define LAND_G 3.0f        // the spike that ends a flight
+#define LAND_G 3.0f        // the spike that confirms a flight ended, rather than a wobble
+#define CONTACT_HOLD_MS 20 // |a| back under FALL_G sooner than this was a wobble, not the landing
+#define SOFT_MS 150        // held over FALL_G this long counts as landed even without the spike
 #define CLIP_G 15.8f       // a sample this big means the 16 g range ran out and the peak is unknown
 #define PUSH_LOOK_MS 500   // how far back from lift-off the push is looked for
 #define PRE_MS 300         // the dump starts this long before lift-off...
@@ -41,10 +43,10 @@ struct Sample {
 static Sample ring[RING];
 static int head = 0, filled = 0;
 
-enum State { WAIT, MAYBE, FLIGHT, TAIL };
+enum State { WAIT, MAYBE, FLIGHT, CONTACT, TAIL };
 static State state = WAIT;
-static uint32_t lowUs = 0, liftUs = 0, landUs = 0, tailUntil = 0;
-static float minA = 0, maxA = 0, maxGyro = 0, impactPeak = 0;
+static uint32_t lowUs = 0, liftUs = 0, landUs = 0, contactUs = 0, peakUs = 0, tailUntil = 0;
+static float minA = 0, maxA = 0, maxGyro = 0, impactPeak = 0, impactGyro = 0, sumA = 0, sumW2 = 0;
 static int flightSamples = 0, clipped = 0;
 static bool raw = false, quiet = false;
 static SensorQMI8658 qmi;
@@ -146,12 +148,26 @@ static void dump() {
 
 static void report() {
   float T = (landUs - liftUs) * 1e-6f;
-  Serial.printf("\nTHROW  airtime %.3f s -> apex %.2f m, launch %.2f m/s\n", T, G_MS2 * T * T / 8.0f,
-                G_MS2 * T / 2.0f);
+  Serial.printf("\nTHROW  airtime %.3f s\n", T);
   reportPush();
+  // Which of these two the airtime means depends on the push line above: a throw caught at the
+  // height it left is symmetric about its apex, a drop from rest is only the second half of one.
+  Serial.printf("  height thrown and caught level: apex %.2f m, launch %.2f m/s\n",
+                G_MS2 * T * T / 8.0f, G_MS2 * T / 2.0f);
+  Serial.printf("         dropped from rest:       fell %.2f m\n", G_MS2 * T * T / 2.0f);
   Serial.printf("  flight |a| %.3f..%.3f g, gyro max %.0f dps (%.1f turns/s), %d samples at %.0f Hz\n",
                 minA, maxA, maxGyro, maxGyro / 360.0f, flightSamples, flightSamples / max(T, 0.001f));
-  Serial.printf("  impact peak %.1f g%s\n", impactPeak,
+  // Free fall is not 0 g: the IMU sits off the centre of mass the board spins about, so it feels
+  // w^2 r. Fitting that r says what the fall will read at a harder spin, which is what sets FALL_G.
+  if (flightSamples > 0 && sumW2 > 0) {
+    float r = (sumA / flightSamples) * G_MS2 / (sumW2 / flightSamples);  // metres
+    float most = sq(1024.0f * DEG_TO_RAD) * r / G_MS2;
+    Serial.printf("  spin   the residual fits the IMU %.0f mm off the spin axis, so at the gyro's\n"
+                  "         1024 dps ceiling a free fall would read %.2f g (FALL_G is %.2f g)\n",
+                  r * 1000, most, FALL_G);
+  }
+  Serial.printf("  impact peak %.1f g, %d ms after first contact, gyro %.0f dps%s\n", impactPeak,
+                int((peakUs - contactUs) / 1000), impactGyro,
                 clipped ? "  <- RANGE FULL, the real peak is higher" : "");
   if (!quiet) dump();
 }
@@ -189,23 +205,42 @@ void loop() {
         maxGyro = gm;
         flightSamples = 0;
         clipped = 0;
+        sumA = sumW2 = 0;
       }
       break;
     case FLIGHT:
+      // The flight ends where it began: at the edge of the free-fall band. A catch takes tens of
+      // milliseconds to build up to LAND_G, and counting those as flight would stretch the airtime
+      // and with it the apex, as well as spoiling how quiet the fall itself looks.
+      if (am > FALL_G) {
+        state = CONTACT;
+        contactUs = peakUs = us;
+        impactPeak = am;
+        impactGyro = gm;
+        break;
+      }
       minA = min(minA, am);
       maxA = max(maxA, am);
       maxGyro = max(maxGyro, gm);
       flightSamples++;
-      if (am > LAND_G) {
+      sumA += am;
+      sumW2 += sq(gm * DEG_TO_RAD);  // for the spin offset below
+      break;
+    case CONTACT:
+      if (am > impactPeak) { impactPeak = am; peakUs = us; }
+      impactGyro = max(impactGyro, gm);
+      if (am > CLIP_G) clipped++;
+      if (am < FALL_G && us - contactUs < CONTACT_HOLD_MS * 1000) {
+        state = FLIGHT;  // a wobble, not the landing
+      } else if (am > LAND_G || us - contactUs > SOFT_MS * 1000) {
         state = TAIL;
-        landUs = us;
+        landUs = contactUs;
         tailUntil = us + POST_MS * 1000;
-        impactPeak = am;
       }
       break;
     case TAIL:
-      impactPeak = max(impactPeak, am);
-      maxGyro = max(maxGyro, gm);
+      if (am > impactPeak) { impactPeak = am; peakUs = us; }
+      impactGyro = max(impactGyro, gm);
       if (am > CLIP_G) clipped++;
       if ((int32_t)(us - tailUntil) >= 0) {
         report();

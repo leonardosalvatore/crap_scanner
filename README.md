@@ -137,6 +137,25 @@ is still.
 This sketch shows a live distance fan on the screen in landscape, auto-ranging from 0.25 to
 20 m. It's a quick visual check that all 20 channels behave.
 
+### Optional: what a throw looks like, `throw_probe`
+
+This sketch runs the IMU at its widest ranges with the low-pass filters off and watches for
+rest, push, free fall and landing, so a throw can be measured rather than guessed at. Each
+flight prints the airtime, the height that airtime implies, the push and impact peaks and the
+spin, then dumps the samples around the flight for plotting. It is the first experiment of
+[`IMU_THROW_PLAN.md`](IMU_THROW_PLAN.md), which is about placing the cloud from a throw's timing
+instead of from the drift-prone integration that position tracking needs. **Expect** about 1 g at
+rest, and a line per flight:
+
+```
+THROW  airtime 0.539 s
+  push   peak 2.8 g over 130 ms, ending 69 ms before free fall
+  height thrown and caught level: apex 0.36 m, launch 2.64 m/s
+         dropped from rest:       fell 1.42 m
+  flight |a| 0.009..0.191 g, gyro max 475 dps (1.3 turns/s), 399 samples at 740 Hz
+  impact peak 8.1 g, 46 ms after first contact, gyro 734 dps
+```
+
 ---
 
 ## 5. Configure the sensor mounting
@@ -239,6 +258,12 @@ enough to smear the cloud, which matters much more now that the desktop viewer a
 session, so the sensor stays at the origin and only its orientation is used: rotate in place to
 scan. The accelerometer is still read, as the gravity reference that keeps the orientation filter
 level.
+
+A throw is one way out of this, and is being explored in
+[`IMU_THROW_PLAN.md`](IMU_THROW_PLAN.md): lift-off, free fall and landing are unmistakable events,
+and between them the path is a parabola that the airtime alone fixes, so the height comes from the
+clock rather than from integrating anything. `throw_probe` above is the experiment that measures
+whether that holds up.
 
 To bring it back, set `TRACK_POS` to 1 in `sketches/nova20_cloud/nova20_cloud.ino` and reflash.
 The rest of this section describes how it behaves when enabled. The bottom bar shows `still` or
