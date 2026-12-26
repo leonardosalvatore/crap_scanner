@@ -327,19 +327,31 @@ In the viewer, pick the port in the top-left panel (the scanner shows up as an
 **Espressif USB JTAG** device), and press **Connect**. Streaming starts by itself, and stops
 when you disconnect. The panel shows the point count, the arrival rate, the scanner's state, and the mouse and keyboard controls.
 
+The three buttons under **Render as** pick how the cloud is drawn, and the one in use stays lit.
+
 | Render mode | What it draws |
 |---|---|
 | **Dots** | One screen-space point per sample. Fastest, and the easiest way to judge coverage |
 | **Voxels** | A cube per sample, the size of the firmware's dedup grid: 25 mm near the scanner, larger further away. Reads as solid geometry |
 | **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, holes up to about 25 cm across are closed, and larger places that were never scanned stay open. Flat areas are merged into large triangles, and detail stays where the shape needs it. **Net on surface** draws the triangles' outlines over it, which makes the shape easier to read |
 
-The window shows the scan twice. The **left** half watches it from behind and above the scanner,
-following what is being scanned and staying inside the walls found so far. Drag or use the arrow
-keys to turn it, right-drag or WASD to slide it. It also shows where the scanner points: its 20
-laser beams in red, and what the right half sees as a see-through blue pyramid. The
-beams end on the scanned surface, and run 8 m where nothing is known yet. The **right** half rides on the scanner and looks
-along its beam, like the device's own sensor view. The wheel zooms either one, and **Reset view**
-undoes all of that. **R** steps through the render modes and **C** through the colours.
+The window shows the scan twice. The **main view** fills it, and watches the scan from behind and
+above the scanner, following what is being scanned and staying inside the walls found so far. Drag
+or use the arrow keys to turn it, right-drag or WASD to slide it. It also shows where the scanner
+points: a green spot where each of its 20 laser beams lands, the beams themselves as see-through
+rays, and what the sensor view sees as a see-through blue pyramid. A ray is green where its beam
+found something and red where it met nothing known and runs its full 8 m into the open, which also
+leaves it without a spot. The spots appear in both views and grow with the distance, as a real
+beam's footprint does; the rays only in the main view, the one that sees them from the side.
+**Laser rays** and **Impact spots** in the panel switch either lot off. The
+**sensor view** rides on the scanner and looks along its beam, like the device's own sensor view.
+It floats over the main view in a window of its own, a quarter of the screen's area in the top right
+corner to start with: drag the bar at its top to move it, and pull any edge or corner to resize it.
+It keeps to the corner it was left in when the window is resized or goes full screen. The wheel
+zooms either view,
+and **Reset view** undoes all of that. **R** steps through the render modes and **C** through the colours.
+
+The buttons under **Colour by** pick the scale, and the one in use stays lit as the render ones do.
 
 | Colour by | What it shows |
 |---|---|

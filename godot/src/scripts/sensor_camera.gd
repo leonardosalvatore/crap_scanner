@@ -1,4 +1,5 @@
-# The right half: rides on the scanner and looks along its beam, like the device's own sensor view.
+# The floating sensor window: rides on the scanner and looks along its beam, like the device's own
+# sensor view.
 # The wheel zooms.
 extends Camera3D
 

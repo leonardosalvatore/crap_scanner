@@ -1,5 +1,7 @@
-# Shows where the scanner points, for the left half: its 20 laser beams, and what the right half
-# sees as a see-through pyramid. Rides on the sensor node, whose -Z is the middle of the fan.
+# Shows where the scanner points: a spot where each of its 20 laser beams lands, in both views, and
+# the beams themselves as see-through rays in the main view only, where green means the beam found
+# something and red that it met nothing known. The main view also gets what the sensor window sees,
+# as a see-through pyramid. Rides on the sensor node, whose -Z is the fan's middle.
 extends Node3D
 
 const BEAMS := 20
@@ -10,19 +12,27 @@ const BEAM_M := 8.0  # the length of a beam that meets nothing known
 const MEASURED_MS := 1000
 const BESIDE_DEG := 1.5  # a beam that slips through a crack or past the rim looks this far around
 const MAX_NEW := 200  # points looked at per frame
-const BEAM_RADIUS := 0.003
-const BEAM_COLOUR := Color(1.0, 0.15, 0.1, 0.6)
+const SPOT_PER_M := 0.012  # the spot widens with the distance, as a real beam's does
+const SPOT_MIN_M := 0.01  # however near or far it lands, its radius stays between these
+const SPOT_MAX_M := 0.05
+const RAY_RADIUS := 0.003
+const RAY_ALPHA := 0.35  # the rays are see-through, so that they do not hide the scan behind them
+const HIT_COLOUR := Color(0.2, 0.9, 0.35)  # the beam found something, and left a spot there
+const MISS_COLOUR := Color(1.0, 0.15, 0.1)  # it met nothing known, and runs BEAM_M into the open
+const SPOT_ALPHA := 0.9
 const FRUSTUM_M := 1.2  # how far out the pyramid is drawn
 const SIDE_COLOUR := Color(0.3, 0.75, 1.0, 0.1)
 const EDGE_COLOUR := Color(0.3, 0.75, 1.0, 0.7)
-const LAYER := 2  # the right half does not draw this layer; it would look at them from the inside
+const LAYER := 2  # the sensor view does not draw this layer; it would look along the rays from end on
 
 var camera: Camera3D
 var cloud: Node
 var fan_upright := false  # the fan lies across the sensor, unless it is mounted on its side
 var lengths := PackedFloat32Array()  # of the beams, metres
 
-var _beams := MultiMeshInstance3D.new()
+var _fan := Node3D.new()  # turned with the laser fan, so that the rays and spots follow it
+var _rays := MultiMeshInstance3D.new()
+var _spots := MultiMeshInstance3D.new()
 var _frustum := MeshInstance3D.new()
 var _sides := _material(SIDE_COLOUR)
 var _edges := _material(EDGE_COLOUR)
@@ -33,41 +43,67 @@ var _measured_at := PackedInt64Array()
 
 
 func _ready() -> void:
+	# A ball of unit radius, scaled to the spot's size where it lands. Both views draw the spots.
+	var ball := SphereMesh.new()
+	ball.radius = 1.0
+	ball.height = 2.0
+	ball.radial_segments = 10
+	ball.rings = 5
+	ball.material = _material(Color(HIT_COLOUR, SPOT_ALPHA))
+	_spots.multimesh = _multimesh(ball, false)
+	_spots.multimesh.visible_instance_count = 0  # only the beams that land get one, see _fit_beams
+	# A rod 1 m long around its middle, laid along the beam. Each one is tinted green or red, which
+	# takes a material that lets the instance's own colour through.
 	var rod := CylinderMesh.new()
-	rod.top_radius = BEAM_RADIUS
-	rod.bottom_radius = BEAM_RADIUS
+	rod.top_radius = RAY_RADIUS
+	rod.bottom_radius = RAY_RADIUS
 	rod.height = 1.0
 	rod.radial_segments = 6
 	rod.rings = 0
-	rod.material = _material(BEAM_COLOUR)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = rod
-	mm.instance_count = BEAMS
-	for i in BEAMS:
-		mm.set_instance_transform(i, _beam(i, BEAM_M))
-	# Turning the fan upright or changing lengths must not get it culled.
-	mm.custom_aabb = AABB(Vector3.ONE * -BEAM_M, Vector3.ONE * BEAM_M * 2)
+	var rod_paint := _material(Color.WHITE)
+	rod_paint.vertex_color_use_as_albedo = true
+	rod.material = rod_paint
+	_rays.multimesh = _multimesh(rod, true)
+	_rays.layers = LAYER
 	lengths.resize(BEAMS)
 	_measured.resize(BEAMS)
 	_measured_at.resize(BEAMS)
 	_measured_at.fill(-MEASURED_MS)
-	_beams.multimesh = mm
-	_beams.layers = LAYER
 	_frustum.mesh = ArrayMesh.new()
 	_frustum.layers = LAYER
-	add_child(_beams)
+	add_child(_fan)
+	_fan.add_child(_rays)
+	_fan.add_child(_spots)
 	add_child(_frustum)
 
 
+func show_rays(on: bool) -> void:
+	_rays.visible = on
+
+
+func show_spots(on: bool) -> void:
+	_spots.visible = on
+
+
+static func _multimesh(mesh: Mesh, coloured: bool) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = coloured  # the buffer's shape, so it comes before the instances
+	mm.mesh = mesh
+	mm.instance_count = BEAMS
+	# Turning the fan upright or moving what hangs off it must not get the lot culled.
+	mm.custom_aabb = AABB(Vector3.ONE * -BEAM_M, Vector3.ONE * BEAM_M * 2)
+	return mm
+
+
 func _process(_delta: float) -> void:
-	_beams.rotation.z = PI / 2 if fan_upright else 0.0
+	_fan.rotation.z = PI / 2 if fan_upright else 0.0
 	if cloud != null:
 		_measure()
 		_fit_beams()
 	if camera == null:
 		return
-	# Follows the wheel zoom and the shape of the right half.
+	# Follows the wheel zoom and the shape of the sensor window.
 	var size := Vector2(camera.get_viewport().size)
 	if size.x < 1 or size.y < 1:
 		return
@@ -84,7 +120,7 @@ func _measure() -> void:
 	if count < _seen:  # cleared
 		_seen = 0
 		_measured_at.fill(-MEASURED_MS)
-	var to_fan := _beams.global_transform.affine_inverse()
+	var to_fan := _fan.global_transform.affine_inverse()
 	for k in range(maxi(_seen, count - MAX_NEW), count):
 		var p: Vector3 = to_fan * cloud.point(k)
 		var i := roundi((rad_to_deg(atan2(p.x, -p.z)) / FAN_DEG + 0.5) * (BEAMS - 1))
@@ -94,20 +130,29 @@ func _measure() -> void:
 	_seen = count
 
 
-# Ends every beam on the surface.
+# Ends every ray on the surface and lands its spot there. A beam that meets nothing known runs its
+# full length in red and gets no spot: the spots that are drawn are packed into the front of their
+# multimesh, in beam order.
 func _fit_beams() -> void:
 	var dirs := PackedVector3Array()
 	for i in BEAMS:
-		dirs.append((_beams.global_basis * _turn(i) * Vector3.FORWARD).normalized())
+		dirs.append((_fan.global_basis * _turn(i) * Vector3.FORWARD).normalized())
 	var found: PackedFloat32Array = cloud.hits(global_position, dirs, BEAM_M)
 	_look_beside(dirs, found)
 	var now := Time.get_ticks_msec()
+	var shown := 0
 	for i in BEAMS:
 		var length := found[i]
+		var landed := length != INF or now - _measured_at[i] < MEASURED_MS
 		if length == INF:
-			length = _measured[i] if now - _measured_at[i] < MEASURED_MS else BEAM_M
+			length = _measured[i] if landed else BEAM_M
 		lengths[i] = maxf(length, 0.01)
-		_beams.multimesh.set_instance_transform(i, _beam(i, lengths[i]))
+		_rays.multimesh.set_instance_transform(i, _ray(i, lengths[i]))
+		_rays.multimesh.set_instance_color(i, Color(HIT_COLOUR if landed else MISS_COLOUR, RAY_ALPHA))
+		if landed:
+			_spots.multimesh.set_instance_transform(shown, _spot(i, lengths[i]))
+			shown += 1
+	_spots.multimesh.visible_instance_count = shown
 
 
 func _look_beside(dirs: PackedVector3Array, found: PackedFloat32Array) -> void:
@@ -118,7 +163,7 @@ func _look_beside(dirs: PackedVector3Array, found: PackedFloat32Array) -> void:
 		if found[i] != INF:
 			continue
 		missed.append(i)
-		var b := _beams.global_basis.orthonormalized() * _turn(i)
+		var b := _fan.global_basis.orthonormalized() * _turn(i)
 		for side: Vector3 in [b.x, -b.x, b.y, -b.y]:
 			around.append((dirs[i] + side * off).normalized())
 	if missed.is_empty():
@@ -133,8 +178,15 @@ static func _turn(i: int) -> Basis:
 	return Basis(Vector3.UP, -deg_to_rad((float(i) / (BEAMS - 1) - 0.5) * FAN_DEG))
 
 
-# A rod is 1 m along Y, around its middle. Lay it along the beam, starting at the sensor.
-static func _beam(i: int, length: float) -> Transform3D:
+# The spot where beam i lands, this far out.
+static func _spot(i: int, length: float) -> Transform3D:
+	var radius := clampf(length * SPOT_PER_M, SPOT_MIN_M, SPOT_MAX_M)
+	return Transform3D(Basis.from_scale(Vector3.ONE * radius), _turn(i) * Vector3.FORWARD * length)
+
+
+# The rod for beam i: the unit one lies along Y around its middle, so lay it along the beam from the
+# sensor out to where it ends.
+static func _ray(i: int, length: float) -> Transform3D:
 	var turn := _turn(i)
 	var lie := Basis(Vector3.RIGHT, -PI / 2) * Basis.from_scale(Vector3(1, length, 1))
 	return Transform3D(turn * lie, turn * Vector3.FORWARD * length / 2)

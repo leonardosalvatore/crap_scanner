@@ -16,8 +16,8 @@ const START_RETRY_MS := 1500  # ask again if the scanner has not answered, e.g. 
 @onready var sensor_camera: Camera3D = %SensorCamera
 @onready var port_list: OptionButton = %PortList
 @onready var connect_button: Button = %ConnectButton
-@onready var render_list: OptionButton = %RenderList
-@onready var colour_list: OptionButton = %ColourList
+@onready var render_buttons: Array[Node] = %RenderRow.get_children()  # one per Cloud.Render mode
+@onready var colour_buttons: Array[Node] = %ColourGrid.get_children()  # one per Cloud.Colour mode
 @onready var status: RichTextLabel = %Status
 
 var _port := SerialPort.new()
@@ -37,9 +37,13 @@ var _rate_at := 0
 
 
 func _ready() -> void:
-	render_list.item_selected.connect(_on_render_selected)
-	colour_list.item_selected.connect(_on_colour_selected)
+	for i in render_buttons.size():
+		(render_buttons[i] as Button).pressed.connect(_on_render_selected.bind(i))
+	for i in colour_buttons.size():
+		(colour_buttons[i] as Button).pressed.connect(_on_colour_selected.bind(i))
 	%NetButton.toggled.connect(cloud.show_net)
+	%RaysButton.toggled.connect(%Aim.show_rays)
+	%SpotsButton.toggled.connect(%Aim.show_spots)
 	connect_button.pressed.connect(_on_connect_pressed)
 	%RefreshButton.pressed.connect(refresh_ports)
 	%ClearButton.pressed.connect(_on_clear_pressed)
@@ -49,10 +53,10 @@ func _ready() -> void:
 	sensor_camera.sensor = sensor
 	%Aim.camera = sensor_camera
 	%Aim.cloud = cloud
-	# Both halves look into the same world, and the window itself has nothing to draw in 3D.
+	# Both views look into the same world, and the window itself has nothing to draw in 3D.
 	var world := get_viewport().find_world_3d()
-	for half: SubViewport in [auto_camera.get_parent(), sensor_camera.get_parent()]:
-		half.world_3d = world
+	for view: SubViewport in [auto_camera.get_parent(), sensor_camera.get_parent()]:
+		view.world_3d = world
 	get_viewport().disable_3d = true
 	# The arrow keys belong to the camera. A focused button would take them to move the focus.
 	for b: Node in %Panel.find_children("*", "BaseButton", true, false):
@@ -123,26 +127,24 @@ func _on_clear_pressed() -> void:
 
 func _on_render_selected(index: int) -> void:
 	cloud.set_render_mode(index as int)
+	# The buttons are a group, so lighting one up puts the others out. R comes through here too.
+	(render_buttons[index] as Button).button_pressed = true
 
 
 func _on_colour_selected(index: int) -> void:
 	cloud.set_colour_mode(index as int)
+	(colour_buttons[index] as Button).button_pressed = true
 
 
-# R goes through the render modes and C through the colours, as picking the next one in the list.
+# R goes through the render modes and C through the colours, as picking the next one along.
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event.pressed or event.echo or event.get_modifiers_mask() != 0:
 		return
 	match event.keycode:
 		KEY_R:
-			_on_render_selected(_select_next(render_list))
+			_on_render_selected((cloud.render_mode + 1) % render_buttons.size())
 		KEY_C:
-			_on_colour_selected(_select_next(colour_list))
-
-
-static func _select_next(list: OptionButton) -> int:
-	list.select((list.selected + 1) % list.item_count)
-	return list.selected
+			_on_colour_selected((cloud.colour_mode + 1) % colour_buttons.size())
 
 
 func _on_reset_view_pressed() -> void:

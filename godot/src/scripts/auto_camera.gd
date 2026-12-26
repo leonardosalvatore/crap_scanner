@@ -1,4 +1,4 @@
-# The left half: auto_view.gd picks where to watch the scan from. Left-drag or the arrow keys turn,
+# The main view: auto_view.gd picks where to watch the scan from. Left-drag or the arrow keys turn,
 # right or middle drag or WASD slide and the wheel zooms, all relative to what it picks.
 extends Camera3D
 
