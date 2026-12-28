@@ -316,7 +316,7 @@ camera you can fly around it.
 ```bash
 ./run.sh          # downloads the engine on first run, then opens the viewer
 ./run.sh -e       # open the project in the Godot editor instead
-./run.sh --sim    # play a simulated scan, no scanner needed
+./run.sh --sim    # play a simulated 360 degree scan, no scanner needed
 ```
 
 `get_godot.sh` fetches the latest stable Godot 4 for Linux from GitHub into `godot/`. The binary
@@ -337,26 +337,30 @@ The three buttons under **Render as** pick how the cloud is drawn, and the one i
 
 The window shows the scan twice. The **main view** fills it, and watches the scan from behind and
 above the scanner, following what is being scanned and staying inside the walls found so far. Drag
-or use the arrow keys to turn it, right-drag or WASD to slide it. It also shows where the scanner
+or use the arrow keys to turn it, right-drag or WASD to slide it, and the wheel to zoom. On a touch
+screen one finger turns, two slide and pinch to zoom. As soon as you move it, the camera stops
+following the scan and only does what you tell it; tick **Camera animation** to have it follow again. It also shows where the scanner
 points: a green spot where each of its 20 laser beams lands, the beams themselves as see-through
 rays, and what the sensor view sees as a see-through blue pyramid. A ray is green where its beam
 found something and red where it met nothing known and runs its full 8 m into the open, which also
 leaves it without a spot. The spots appear in both views and grow with the distance, as a real
 beam's footprint does; the rays only in the main view, the one that sees them from the side.
-**Laser rays** and **Impact spots** in the panel switch either lot off. The
+**Laser rays** and **Impact spots** in the panel switch either lot off.
+**Drawing range** adds three planes that cross at the scanner, with circles to read distances off:
+every 10 cm while all points are within 2 m, every 1 m once any is further. The
 **sensor view** rides on the scanner and looks along its beam, like the device's own sensor view.
 It floats over the main view in a window of its own, a quarter of the screen's area in the top right
 corner to start with: drag the bar at its top to move it, and pull any edge or corner to resize it.
 It keeps to the corner it was left in when the window is resized or goes full screen. The wheel
 zooms either view,
-and **Reset view** undoes all of that. **R** steps through the render modes and **C** through the colours.
+and **Reset view** undoes the zoom and has the camera follow the scan again. **R** steps through the render modes and **C** through the colours.
 
 The buttons under **Colour by** pick the scale, and the one in use stays lit as the render ones do.
 
 | Colour by | What it shows |
 |---|---|
 | **Height** | Blue at the floor to red at the top. Furniture stands out from the floor and walls |
-| **Distance** | Red near the scanner to blue far away, with a faint line every 50 cm. Measured when the point was captured |
+| **Distance** | Sixteen steps from red at the closest point to blue at the furthest one so far, each wider than the one before, with a faint line every 50 cm. Measured when the point was captured |
 | **Surface** | Which way it faces: floors white, ceilings grey, walls coloured by direction |
 | **Reflectivity** | Dark purple to bright yellow. The fading of the signal with distance is measured from the scan and taken out |
 | **Coverage** | Red where there are few points, or where a hole was closed without any, to green after about three passes |
@@ -372,6 +376,8 @@ cd godot
 ./godot --headless --path src -s tests/test_surface.gd
 ./godot --headless --path src -s tests/test_colour.gd
 ./godot --headless --path src -s tests/test_aim.gd
+./godot --headless --path src -s tests/test_range.gd
+./godot --headless --path src -s tests/test_camera.gd
 ```
 
 Godot has no serial API, and its `FileAccess` refuses to open a character device, so

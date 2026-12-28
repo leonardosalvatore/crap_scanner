@@ -50,7 +50,19 @@ func _run() -> void:
 	scale = cloud._scales[cloud.Colour.HEIGHT]
 	check(absf(scale.x + 1.2) < 0.1 and absf(scale.y - 1.3) < 0.1, "height runs from floor to ceiling")
 	scale = cloud._scales[cloud.Colour.DISTANCE]
-	check(scale.x == 0 and absf(scale.y - 5) < 0.3, "distance runs to the furthest wall")
+	var near := INF
+	var far := 0.0
+	for i in n:
+		near = minf(near, cloud.point(i).length())
+		far = maxf(far, cloud.point(i).length())
+	check(absf(scale.x - near) < 0.001 and absf(scale.y - far) < 0.001,
+		"distance runs from the closest point to the furthest: %.2f to %.2f m" % [scale.x, scale.y])
+	var further := PackedByteArray()
+	further.resize(8)
+	further.encode_s16(2, 9000)
+	cloud.add_points(further, 1, Vector3.ZERO)
+	scale = cloud._scales[cloud.Colour.DISTANCE]
+	check(absf(scale.x - near) < 0.001 and absf(scale.y - 9) < 0.001, "and its far end follows a point further out")
 	for mode in 5:
 		cloud.set_colour_mode(mode)
 		print("  legend: ", cloud.legend())

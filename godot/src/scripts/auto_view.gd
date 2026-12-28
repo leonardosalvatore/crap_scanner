@@ -14,17 +14,17 @@ const SWAY_PERIOD_S := 40.0
 const ELEVATION_DEG := 24.0  # above the focus
 const DIST_MIN := 1.5
 const DIST_MAX := 7.0
+# What turning and zooming by hand can reach
+const LOWEST_DEG := -80.0
+const HIGHEST_DEG := 75.0
+const NEAREST_M := 0.3
+const FURTHEST_M := 60.0
 const SECTORS := 24
 const WALL_SHARE := 0.75  # how much of the way to a wall or ceiling the camera may go
 const MAX_SAMPLES := 1000  # per frame, for when a large cloud is already there
 
 var eye := Vector3(0, 1, 2)
 var target := Vector3.ZERO
-var zoom := 1.0
-
-# Set by hand, on top of what is picked here
-var _turned := Vector2.ZERO  # degrees right and up
-var _slid := Vector3.ZERO
 
 var _seen := 0
 var _focus := Vector3.ZERO
@@ -45,53 +45,52 @@ func _forget() -> void:
 	_ceiling = INF
 
 
-func reset() -> void:
-	zoom = 1.0
-	_turned = Vector2.ZERO
-	_slid = Vector3.ZERO
-
-
-# By hand there is no easing: the view moves at once, and the picked place moves along.
+# By hand the view moves at once, from wherever it is.
 func turn(degrees: Vector2) -> void:
-	var up := clampf(_turned.y + degrees.y, -80.0 - ELEVATION_DEG, 75.0 - ELEVATION_DEG)
 	var arm := eye - target
-	var flat := Vector2(arm.x, arm.z).length()
-	var now := atan2(arm.y, flat)
-	var then := clampf(now + deg_to_rad(up - _turned.y), deg_to_rad(-80), deg_to_rad(75))
-	arm = Vector3(arm.x, 0, arm.z).normalized().rotated(Vector3.UP, deg_to_rad(degrees.x)) * arm.length()
-	eye = target + arm * cos(then) + Vector3.UP * arm.length() * sin(then)
-	_turned = Vector2(_turned.x + degrees.x, up)
+	var now := atan2(arm.y, Vector2(arm.x, arm.z).length())
+	var then := clampf(now + deg_to_rad(degrees.y), deg_to_rad(LOWEST_DEG), deg_to_rad(HIGHEST_DEG))
+	var flat := Vector3(arm.x, 0, arm.z).normalized().rotated(Vector3.UP, deg_to_rad(degrees.x))
+	eye = target + (flat * cos(then) + Vector3.UP * sin(then)) * arm.length()
 
 
 func slide(by: Vector3) -> void:
 	eye += by
 	target += by
-	_slid += by
 
 
-func update(delta: float, cloud: Node, sensor: Vector3) -> void:
+# Moves closer for less than 1 and away for more.
+func zoom(by: float) -> void:
+	var arm := eye - target
+	eye = target + arm.normalized() * clampf(arm.length() * by, NEAREST_M, FURTHEST_M)
+
+
+# With animate off it only keeps learning about the scan, so that it knows where to go once it is
+# switched on again.
+func update(delta: float, cloud: Node, sensor: Vector3, animate := true) -> void:
 	_learn(cloud, sensor)
+	if not animate:
+		return
 	_time += delta
 	var to_eye := sensor - _focus
 	to_eye.y = 0
 	# Scanning straight up or down leaves no behind; stay on the side the camera is on.
 	if to_eye.length() < 0.3:
-		to_eye = (eye - target).rotated(Vector3.UP, -deg_to_rad(_turned.x))
+		to_eye = eye - target
 		to_eye.y = 0
 	to_eye = to_eye.normalized() if to_eye.length() > 0.01 else Vector3.BACK
 	to_eye = to_eye.rotated(Vector3.UP,
-		deg_to_rad(SWAY_DEG * sin(_time * TAU / SWAY_PERIOD_S) + _turned.x))
+		deg_to_rad(SWAY_DEG * sin(_time * TAU / SWAY_PERIOD_S)))
 
 	var flat := Vector2(_focus.x - sensor.x, _focus.z - sensor.z).length()
-	var dist := clampf(maxf(_spread * 2.0, flat + 0.8), DIST_MIN, DIST_MAX) * zoom
-	var up := deg_to_rad(ELEVATION_DEG + _turned.y)
+	var dist := clampf(maxf(_spread * 2.0, flat + 0.8), DIST_MIN, DIST_MAX)
+	var up := deg_to_rad(ELEVATION_DEG)
 	var want := _focus + (to_eye * cos(up) + Vector3.UP * sin(up)) * dist
-	if _turned.y >= 0.0:
-		want.y = maxf(want.y, sensor.y + 0.3)
-	want = _inside(want, sensor) + _slid
+	want.y = maxf(want.y, sensor.y + 0.3)
+	want = _inside(want, sensor)
 
 	eye = eye.lerp(want, 1.0 - exp(-delta / MOVE_S))
-	target = target.lerp(_focus + _slid, 1.0 - exp(-delta / TURN_S))
+	target = target.lerp(_focus, 1.0 - exp(-delta / TURN_S))
 	if eye.distance_to(target) < 0.3 or absf((eye - target).normalized().y) > 0.98:
 		eye += to_eye * 0.3  # never right on top of what it looks at
 

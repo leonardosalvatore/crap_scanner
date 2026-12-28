@@ -6,6 +6,9 @@ const int SURFACE = 2;
 const int REFLECTIVITY = 3;
 const int COVERAGE = 4;
 
+const float DISTANCE_STEPS = 16.0;
+const float DISTANCE_WIDENING = 1.5;  // 1 makes all steps equally wide, more keeps the near ones finer
+
 // Google's Turbo: a rainbow without the uneven jumps. Polynomial fit by Ruofei Du.
 vec3 turbo(float x) {
 	vec4 v4 = vec4(1.0, x, x * x, x * x * x);
@@ -36,7 +39,9 @@ vec3 ramp(int which, float t) {
 		return turbo(mix(0.08, 0.95, t));
 	}
 	if (which == DISTANCE) {
-		return turbo(mix(0.95, 0.08, t));  // near is red
+		// Flat bands from red, nearest, to blue. Each is wider than the one before.
+		float band = min(floor(pow(t, 1.0 / DISTANCE_WIDENING) * DISTANCE_STEPS), DISTANCE_STEPS - 1.0);
+		return turbo(mix(0.95, 0.08, band / (DISTANCE_STEPS - 1.0)));
 	}
 	if (which == REFLECTIVITY) {
 		return inferno(mix(0.22, 1.0, t));

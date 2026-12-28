@@ -14,6 +14,7 @@ var rng := RandomNumberGenerator.new()
 var noise := 0.01
 var normal_noise := 0.12
 var room := AABB(Vector3(-2.5, -1.2, -3.0), Vector3(5, 2.5, 6))
+var max_range := INF  # metres. A ray that meets nothing nearer gives no point
 var objects := []  # {type, center, size (box) | r (sphere) | r, h (cylinder), yaw, lying}
 var pos := PackedVector3Array()
 var nrm := PackedVector3Array()
@@ -40,8 +41,19 @@ func sdf(p: Vector3) -> float:
 	var q := (p - room.get_center()).abs() - room.size / 2
 	var d := -maxf(q.x, maxf(q.y, q.z))
 	for o in objects:
-		d = minf(d, obj_sdf(o, p))
+		# Anything whose bounding ball is further than what was found already cannot be nearer.
+		if p.distance_to(o.center) - ball(o) < d:
+			d = minf(d, obj_sdf(o, p))
 	return d
+
+
+static func ball(o: Dictionary) -> float:
+	match o.type:
+		"sphere":
+			return o.r
+		"cylinder":
+			return Vector2(o.r, o.h / 2).length()
+	return o.size.length() / 2
 
 
 static func obj_sdf(o: Dictionary, p: Vector3) -> float:
@@ -64,6 +76,8 @@ func cast(dir: Vector3) -> float:
 		if d < 0.0005:
 			return t
 		t += d
+		if t > max_range:
+			return INF
 	return t
 
 
@@ -98,6 +112,8 @@ func scan(scans: int, yaw_from := -PI, yaw_to := PI, sweeps_per_scan := 0.045) -
 			var el := tilt + (c - 9.5) * PITCH
 			var dir := Vector3(sin(yaw) * cos(el), sin(el), -cos(yaw) * cos(el))
 			var t := cast(dir)
+			if t > max_range:
+				continue
 			var hit := ORIGIN + dir * t
 			var measured := t + rng.randfn(0, noise)
 			var p := ORIGIN + dir * measured

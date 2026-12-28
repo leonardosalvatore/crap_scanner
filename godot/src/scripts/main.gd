@@ -44,15 +44,20 @@ func _ready() -> void:
 	%NetButton.toggled.connect(cloud.show_net)
 	%RaysButton.toggled.connect(%Aim.show_rays)
 	%SpotsButton.toggled.connect(%Aim.show_spots)
+	%RangeButton.toggled.connect(%RangeRings.set_visible)
 	connect_button.pressed.connect(_on_connect_pressed)
 	%RefreshButton.pressed.connect(refresh_ports)
 	%ClearButton.pressed.connect(_on_clear_pressed)
 	%ResetViewButton.pressed.connect(_on_reset_view_pressed)
+	%CameraButton.toggled.connect(func(on: bool): auto_camera.animate = on)
+	auto_camera.taken_over.connect(%CameraButton.set_pressed_no_signal.bind(false))
 	auto_camera.sensor = sensor
 	auto_camera.cloud = cloud
 	sensor_camera.sensor = sensor
 	%Aim.camera = sensor_camera
 	%Aim.cloud = cloud
+	%RangeRings.sensor = sensor
+	%RangeRings.cloud = cloud
 	# Both views look into the same world, and the window itself has nothing to draw in 3D.
 	var world := get_viewport().find_world_3d()
 	for view: SubViewport in [auto_camera.get_parent(), sensor_camera.get_parent()]:
@@ -148,7 +153,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _on_reset_view_pressed() -> void:
-	auto_camera.reset()
+	%CameraButton.button_pressed = true
 	sensor_camera.zoom = 1.0
 
 

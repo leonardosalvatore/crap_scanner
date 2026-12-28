@@ -15,6 +15,7 @@ enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE }  # as in palet
 const FIT_MS := 1000  # how often the colour scales are fitted to the scan
 const FIT_SAMPLES := 2000
 const FIT_EASE_S := 0.7
+const MIN_DISTANCE_SPAN := 0.5  # metres that the distance scale covers at the least
 const FULL_PASSES := 3.0  # scanned this many times over counts as fully covered
 const PASS_POINTS := 4  # a patch two voxels wide holds about this many after one pass
 
@@ -33,6 +34,8 @@ var _refl := PackedByteArray()
 var _patches := {}  # (patch, voxel size) -> the points in it, until it counts as covered
 var _scales := {}  # Colour -> Vector2, the values at the ends of its scale
 var _shown := {}  # the same on their way there, so that colours glide rather than jump
+var _nearest := INF  # the closest and furthest any point was captured at, metres
+var _furthest := 0.0
 var _refl_per_octave := 0.0
 var _fit_at := 0
 var _fit_count := -1
@@ -111,10 +114,14 @@ func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3) -> void:
 		_nrm[idx] = NovaProtocol.dir_to_godot(NovaProtocol.decode_normal(nb))
 		_range[idx] = p.distance_to(sensor_pos)
 		_refl[idx] = rf
+		_nearest = minf(_nearest, _range[idx])
+		_furthest = maxf(_furthest, _range[idx])
 		count += 1
 		_mm.set_instance_transform(idx, _instance_xform(idx))
 		_mm.set_instance_color(idx, _as_colour(_nrm[idx]))
 		_cover(idx)
+	if count > 0:
+		_scales[Colour.DISTANCE] = Vector2(_nearest, maxf(_furthest, _nearest + MIN_DISTANCE_SPAN))
 	_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
 	_feed_surface()
 
@@ -171,6 +178,8 @@ func _reset_scales() -> void:
 		Colour.COVERAGE: Vector2(0, FULL_PASSES),
 	}
 	_shown = _scales.duplicate()
+	_nearest = INF
+	_furthest = 0.0
 	_refl_per_octave = 0.0
 	_fit_count = -1
 	_update_colour()
@@ -189,15 +198,14 @@ func _process(delta: float) -> void:
 		_update_colour()
 
 
-# Stretches each scale over what has been scanned, leaving out the odd extreme point.
+# Stretches the scales over what has been scanned, leaving out the odd extreme point. Distance is not
+# one of them: it runs from the very closest point to the very furthest, see add_points.
 func _fit_scales() -> void:
 	var height := PackedFloat32Array()
-	var dist := PackedFloat32Array()
 	var octave := PackedFloat32Array()
 	var refl := PackedFloat32Array()
 	for i in range(0, count, ceili(float(count) / FIT_SAMPLES)):
 		height.append(_pos[i].y)
-		dist.append(_range[i])
 		octave.append(log(maxf(_range[i], 0.05)) / log(2.0))
 		refl.append(_refl[i])
 	# Far surfaces return less light. How much less is read off the scan: the slope of the signal
@@ -218,7 +226,6 @@ func _fit_scales() -> void:
 		refl[i] -= _refl_per_octave * octave[i]
 
 	_scales[Colour.HEIGHT] = _ends(height, 0.01, 0.99, 0.3)
-	_scales[Colour.DISTANCE] = Vector2(0, maxf(_ends(dist, 0.0, 0.98, 0.0).y, 0.5))
 	_scales[Colour.REFLECTIVITY] = _ends(refl, 0.02, 0.98, 16.0)
 	_update_colour()
 
@@ -248,7 +255,7 @@ func legend() -> PackedStringArray:
 		Colour.HEIGHT:
 			return ["floor", "%.1f m" % (ends.y - ends.x)]
 		Colour.DISTANCE:
-			return ["scanner", "%.1f m" % ends.y]
+			return ["%.1f m" % ends.x, "%.1f m" % ends.y]
 		Colour.REFLECTIVITY:
 			return ["dark", "bright"]
 		Colour.COVERAGE:
@@ -285,6 +292,11 @@ func voxel_size() -> float:
 # See surface.gd.
 func hits(from: Vector3, dirs: PackedVector3Array, limit: float) -> PackedFloat32Array:
 	return _surface.hits(from, dirs, limit)
+
+
+# The furthest any point was from the scanner when captured, metres. 0 without points.
+func furthest() -> float:
+	return _furthest
 
 
 func point(i: int) -> Vector3:

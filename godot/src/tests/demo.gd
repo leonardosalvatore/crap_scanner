@@ -2,7 +2,9 @@
 # ./run.sh --sim      Clear plays it again.
 extends SceneTree
 
-const SECONDS := 30.0  # the whole scan, sped up from three minutes. A sweep takes 5 s of it
+const SECONDS := 30.0  # the whole scan, sped up from three minutes. A full turn takes 5 s of it
+# A hall so large that its walls are all out of the scanner's reach.
+const ROOM := AABB(Vector3(-18, -1.2, -20), Vector3(38, 8, 38))
 
 
 func _initialize() -> void:
@@ -15,17 +17,15 @@ func _run() -> void:
 	await process_frame
 	m.get_node("%Aim").fan_upright = true  # as the simulated one is
 	var sim = load("res://tests/sim.gd").new()
-	sim.objects = [
-		{"type": "box", "center": Vector3(-0.8, -0.9, -1.4), "size": Vector3(0.5, 0.6, 0.4), "yaw": 0.5},
-		{"type": "sphere", "center": Vector3(0.3, -0.9, -1.5), "r": 0.3},
-		{"type": "cylinder", "center": Vector3(1.3, -0.8, -1.2), "r": 0.2, "h": 0.8},
-	]
+	sim.room = ROOM
+	sim.objects = scenery()
+	sim.max_range = m.get_node("%Aim").BEAM_M  # red beams are the ones that got no answer
 	m.cloud.configure(sim.VOXEL_MM, sim.NEAR_MM, sim.LEVELS)
 	# Working out the scan takes a while, so do it aside and keep the window responsive.
 	root.title = "Simulated scan (preparing...)"
 	var t := Time.get_ticks_msec()
 	var worker := Thread.new()
-	worker.start(sim.scan.bind(1800, -2.0, 2.0, 1.0 / 300))
+	worker.start(sim.scan.bind(1800, -PI, PI, 1.0 / 300))
 	while worker.is_alive():
 		await process_frame
 	worker.wait_to_finish()
@@ -49,6 +49,33 @@ func _run() -> void:
 		print("scan complete: %d points" % m.cloud.count)
 		while m.cloud.count > 0:
 			await process_frame
+
+
+# Things all around the scanner, from 1 m away to well past what it can reach. The floor is at -1.2.
+static func scenery() -> Array:
+	return [
+		# Close by
+		{"type": "box", "center": Vector3(-0.8, -0.9, -1.4), "size": Vector3(0.5, 0.6, 0.4), "yaw": 0.5},
+		{"type": "sphere", "center": Vector3(0.6, -0.8, -1.8), "r": 0.4},
+		{"type": "cylinder", "center": Vector3(1.6, -0.6, 0.6), "r": 0.2, "h": 1.2},
+		{"type": "box", "center": Vector3(-0.6, -0.8, 2.0), "size": Vector3(0.9, 0.8, 0.5), "yaw": -0.3},
+		# Halfway
+		{"type": "cylinder", "center": Vector3(-3.2, 0.3, -1.2), "r": 0.3, "h": 3.0},
+		{"type": "box", "center": Vector3(1.2, -0.2, -4.6), "size": Vector3(1.6, 2.0, 0.8), "yaw": 0.4},
+		{"type": "sphere", "center": Vector3(-2.6, -0.4, 3.6), "r": 0.8},
+		{"type": "box", "center": Vector3(2.4, -0.4, 3.8), "size": Vector3(1.2, 1.6, 1.2), "yaw": 0.8},
+		# At the end of its reach
+		{"type": "box", "center": Vector3(-3.5, 0.3, -6.2), "size": Vector3(3.0, 3.0, 0.6), "yaw": 0.4},
+		{"type": "cylinder", "center": Vector3(-6.6, 0.8, 1.6), "r": 0.5, "h": 4.0},
+		{"type": "box", "center": Vector3(0.5, 0.3, 7.2), "size": Vector3(3.0, 3.0, 0.6)},
+		# A long wall that starts nearby and runs out of reach
+		{"type": "box", "center": Vector3(9.0, 0.3, -3.5), "size": Vector3(14.0, 3.0, 0.3), "yaw": 0.3},
+		# Out of reach
+		{"type": "box", "center": Vector3(-11, 1.3, -9), "size": Vector3(4, 5, 4), "yaw": 0.6},
+		{"type": "cylinder", "center": Vector3(5, 1.8, -13), "r": 1.2, "h": 6.0},
+		{"type": "sphere", "center": Vector3(-9, 0.8, 11), "r": 2.0},
+		{"type": "box", "center": Vector3(12, 1.3, 9), "size": Vector3(4, 5, 3), "yaw": -0.5},
+	]
 
 
 # The scanner's own point format, see protocol.gd.

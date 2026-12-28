@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/cloud.gd" id="2_cloud"]
@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://scripts/sensor_camera.gd" id="4_sensor"]
 [ext_resource type="Script" path="res://scripts/aim.gd" id="6_aim"]
 [ext_resource type="Script" path="res://scripts/sensor_window.gd" id="7_window"]
+[ext_resource type="Script" path="res://scripts/range_rings.gd" id="8_range"]
 
 [ext_resource type="Shader" path="res://scripts/legend.gdshader" id="5_legend"]
 
@@ -70,6 +71,11 @@ surface_material_override/0 = SubResource("Sensor_mat")
 [node name="Aim" type="Node3D" parent="World/Sensor"]
 unique_name_in_owner = true
 script = ExtResource("6_aim")
+
+[node name="RangeRings" type="Node3D" parent="World"]
+unique_name_in_owner = true
+visible = false
+script = ExtResource("8_range")
 
 [node name="UI" type="CanvasLayer" parent="."]
 
@@ -183,6 +189,17 @@ unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Impact spots"
+
+[node name="RangeButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Drawing range"
+
+[node name="CameraButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+button_pressed = true
+text = "Camera animation"
 
 [node name="ColourLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
 layout_mode = 2
