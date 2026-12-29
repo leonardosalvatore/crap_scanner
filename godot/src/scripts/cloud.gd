@@ -44,6 +44,7 @@ var _fit_count := -1
 var _dots_mat := ShaderMaterial.new()
 var _voxels_mat := ShaderMaterial.new()
 var _mm: MultiMesh
+var _turn := {}  # the one on show
 var _turn_mm: MultiMesh  # as _mm, for whole turns
 var _surface := preload("res://scripts/surface.gd").new()
 var _surfaced := 0  # points handed to the surface so far. Hidden or not: the beams end on it
@@ -100,6 +101,7 @@ func configure(voxel_mm: int, near_mm := 0, levels := 1) -> void:
 func clear() -> void:
 	if turns > 0:
 		turns = 0
+		_turn = {}
 		multimesh = _mm
 		_make_room()
 	count = 0
@@ -152,6 +154,7 @@ func show_turn(turn: Dictionary) -> void:
 		clear()
 		multimesh = _turn_mm
 	turns += 1
+	_turn = turn
 	count = turn["count"]
 	_pos = turn["pos"]
 	_nrm = turn["nrm"]
@@ -169,14 +172,18 @@ func show_turn(turn: Dictionary) -> void:
 		_turn_mm.buffer = buffer
 	_turn_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
 	if render_mode == Render.SURFACE:
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = _pos
-		arrays[Mesh.ARRAY_NORMAL] = _nrm
-		arrays[Mesh.ARRAY_TEX_UV] = turn["uv"]
-		arrays[Mesh.ARRAY_TEX_UV2] = turn["uv2"]
-		arrays[Mesh.ARRAY_INDEX] = turn["triangles"]
-		_surface.show_turn(arrays, turn["lines"])
+		_show_turn_surface()
+
+
+func _show_turn_surface() -> void:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = _pos
+	arrays[Mesh.ARRAY_NORMAL] = _nrm
+	arrays[Mesh.ARRAY_TEX_UV] = _turn["uv"]
+	arrays[Mesh.ARRAY_TEX_UV2] = _turn["uv2"]
+	arrays[Mesh.ARRAY_INDEX] = _turn["triangles"]
+	_surface.show_turn(arrays, _turn["lines"])
 
 
 # Draws every voxel this many times its size, whatever that is at its distance.
@@ -375,6 +382,9 @@ func is_building() -> bool:
 
 func _apply_render_mode() -> void:
 	_surface.visible = render_mode == Render.SURFACE
+	# The other modes do not draw it, and there may be no next turn: the sensor or a recording may have ended.
+	if render_mode == Render.SURFACE and turns > 0:
+		_show_turn_surface()
 	multimesh.visible_instance_count = 0 if render_mode == Render.SURFACE else count
 	if render_mode == Render.DOTS:
 		# PointMesh draws one screen-space point per instance, sized in pixels.

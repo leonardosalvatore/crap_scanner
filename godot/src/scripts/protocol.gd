@@ -35,6 +35,7 @@ const FLAG_RUNNING := 16
 
 var skipped := 0  # bytes dropped hunting for a frame start
 var bad_crc := 0
+var raw := PackedByteArray()  # the last frame that next() returned, as it arrived
 var pipe := false  # fed by a helper on this computer rather than over a cable
 
 var _buf := PackedByteArray()
@@ -82,6 +83,7 @@ func next() -> Dictionary:
 			continue
 		var type := _buf[_pos + 2]
 		var body := _buf.slice(_pos + HEADER, _pos + HEADER + length)
+		raw = _buf.slice(_pos, _pos + HEADER + length + 1)
 		_pos += HEADER + length + 1
 		return _decode(type, body)
 	return {}

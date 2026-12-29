@@ -361,6 +361,18 @@ In the viewer, pick the port in the top-left panel (the scanner shows up as an
 **Espressif USB JTAG** device), and press **Connect**. Streaming starts by itself, and stops
 when you disconnect. The panel shows the point count, the arrival rate, the scanner's state, and the mouse and keyboard controls.
 
+**Recording** keeps what the sensor sends, to look at again without it. It works with both sensors.
+Pick one of the five slots and press **Rec** while the sensor is streaming, then **Stop**. **Play**
+shows it again at the speed it was made, disconnecting the sensor first. Faded slots are empty.
+
+- **Rec** replaces what is in the slot, without asking. What is already on screen is not included.
+- **Limit per slot** is 20, 100 or 300 MB. Once it is reached, the oldest part goes to make room for the newest.
+- With **Delete old points** on, the SR18 sends about 9 MB a second: the limits hold about the last 2, 11 and 33
+  seconds. The NOVA 20 sends far less. Its cloud adds up, so once the oldest part is gone, places seen
+  only then are missing when played.
+
+The recordings are in `recordings` in the viewer's data folder. `scripts/recording.gd` describes the format.
+
 The three buttons under **Render as** pick how the cloud is drawn, and the one in use stays lit.
 
 | Render mode | What it draws |
@@ -415,6 +427,7 @@ cd godot
 ./godot --headless --path src -s tests/test_camera.gd
 ./godot --headless --path src -s tests/test_sensor_window.gd
 ./godot --headless --path src -s tests/test_sensors.gd
+./godot --headless --path src -s tests/test_recording.gd
 ../sr18/build/test_turn    # the SR18 helper's own, built along with it
 ```
 

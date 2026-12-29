@@ -24,6 +24,7 @@ const FAULT_LEVELS := {1: "warning", 2: "SHUT DOWN", 3: "standby"}
 @onready var connect_button: Button = %ConnectButton
 @onready var render_buttons: Array[Node] = %RenderRow.get_children()  # one per Cloud.Render mode
 @onready var colour_buttons: Array[Node] = %ColourGrid.get_children()  # one per Cloud.Colour mode
+@onready var slot_buttons: Array[Node] = %SlotRow.get_children()
 @onready var status: RichTextLabel = %Status
 
 var _port = SerialPort.new()  # or a Sr18Port, which has the same methods
@@ -47,6 +48,17 @@ var _last_frame_ms := 0
 var _rate := 0.0
 var _rate_count := 0
 var _rate_at := 0
+var recordings := Recording.ROOT  # tests use a folder of their own
+var _recorder := Recorder.new()
+var _player := Player.new()
+var _slot := 0
+var _limit_mb := Recording.LIMITS_MB[0]
+var _slots: Array[Dictionary] = []  # what each holds, see Recording.info
+var _recording_error := ""
+var _hello_raw := PackedByteArray()  # the last such frames, for a recording to start with
+var _pose_raw := PackedByteArray()
+var _first := 0  # index of the first point of what is being played
+var _first_known := true
 
 
 func _ready() -> void:
@@ -112,6 +124,7 @@ func _set_up_sensors() -> void:
 	%FlipButton.toggled.connect(func(on: bool): _set_option("flip", int(on)))
 	%HideDirtyButton.toggled.connect(func(on: bool): _set_option("dirty", int(not on)))
 	%LatestButton.toggled.connect(func(on: bool): _set_option("latest", int(on)))
+	_set_up_recordings(saved)
 	%VoxelSizeSlider.value_changed.connect(func(factor: float):
 		cloud.set_voxel_factor(factor)
 		%VoxelSizeValue.text = "%.1fx" % factor)
@@ -120,6 +133,29 @@ func _set_up_sensors() -> void:
 	var last := Sensors.find(saved.get_value("sensor", "id", "nova20"))
 	if last != _sensor:
 		select_sensor(last)
+
+
+func _set_up_recordings(saved: ConfigFile) -> void:
+	_slot = clampi(int(saved.get_value("recording", "slot", 0)), 0, Recording.SLOTS - 1)
+	_limit_mb = int(saved.get_value("recording", "limit_mb", _limit_mb))
+	if not Recording.LIMITS_MB.has(_limit_mb):
+		_limit_mb = Recording.LIMITS_MB[0]
+	for mb in Recording.LIMITS_MB:
+		%LimitList.add_item("%d MB" % mb)
+	%LimitList.select(Recording.LIMITS_MB.find(_limit_mb))
+	%LimitList.item_selected.connect(func(i: int):
+		_limit_mb = Recording.LIMITS_MB[i]
+		_save())
+	for i in slot_buttons.size():
+		_slots.append(Recording.info(_slot_dir(i)))
+		(slot_buttons[i] as Button).pressed.connect(func():
+			_slot = i
+			_recording_error = ""
+			_save())
+	(slot_buttons[_slot] as Button).button_pressed = true
+	%RecButton.pressed.connect(_on_rec_pressed)
+	%StopButton.pressed.connect(_on_stop_pressed)
+	%PlayButton.pressed.connect(_on_play_pressed)
 
 
 # Changes to another sensor: drops the connection and the cloud, which is the other one's.
@@ -177,6 +213,8 @@ func _save() -> void:
 	file.set_value("sensor", "id", Sensors.ALL[_sensor]["id"])
 	for name: String in _options:
 		file.set_value("sr18", name, _options[name])
+	file.set_value("recording", "slot", _slot)
+	file.set_value("recording", "limit_mb", _limit_mb)
 	file.set_value("view", "voxel_factor", %VoxelSizeSlider.value)
 	file.save(SETTINGS)
 
@@ -186,6 +224,8 @@ func _exit_tree() -> void:
 
 
 func _disconnect() -> void:
+	_stop_recording()
+	_stop_playing()
 	if _port.is_open():
 		_port.send(CMD_STOP)
 	_streaming = false
@@ -224,6 +264,9 @@ func _on_connect_pressed() -> void:
 	if err != "":
 		status.text = "[color=#ff8080]%s[/color]" % err
 		return
+	_stop_playing()
+	_hello_raw = PackedByteArray()
+	_pose_raw = PackedByteArray()
 	_proto = NovaProtocol.new()
 	_proto.pipe = _sensor == Sensors.SR18
 	_lost = false
@@ -239,8 +282,69 @@ func _start() -> void:
 	_port.send(CMD_START)
 
 
+func _slot_dir(slot: int) -> String:
+	return recordings.path_join(str(slot + 1))
+
+
+func _on_rec_pressed() -> void:
+	if not _streaming or _recorder.is_recording():
+		return
+	_recording_error = _recorder.start(_slot_dir(_slot), Sensors.ALL[_sensor]["id"], _limit_mb * 1000000,
+		_hello_raw, _pose_raw)
+	_slots[_slot] = Recording.info(_slot_dir(_slot))
+
+
+func _on_stop_pressed() -> void:
+	_stop_recording()
+	_stop_playing()
+
+
+func _stop_recording() -> void:
+	if not _recorder.is_recording():
+		return
+	_recorder.stop()
+	_recording_ended()
+
+
+func _recording_ended() -> void:
+	_recording_error = _recorder.error
+	_slots[_slot] = Recording.info(_slot_dir(_slot))
+
+
+# Plays through the same decoder as what comes from a sensor, which has to go for it.
+func _on_play_pressed() -> void:
+	_disconnect()
+	_recording_error = ""
+	_slots[_slot] = Recording.info(_slot_dir(_slot))
+	if not _slots[_slot].is_empty():
+		select_sensor(Sensors.find(_slots[_slot]["sensor"]))  # which closes whatever is open
+	if not _player.open(_slot_dir(_slot)):
+		_recording_error = "nothing to play"
+		_update_buttons()
+		return
+	cloud.clear()
+	_proto = NovaProtocol.new()
+	_proto.pipe = _sensor == Sensors.SR18
+	_lost = false
+	_state = {}
+	_flags = 0
+	_first = 0
+	_first_known = false
+	_update_buttons()
+
+
+# What was played stays on show.
+func _stop_playing() -> void:
+	_player.close()
+	_streaming = false
+	_first = 0
+	_first_known = true
+
+
 func _on_clear_pressed() -> void:
 	cloud.clear()
+	if _player.is_playing():
+		_first_known = false
 	if _port.is_open():
 		_port.send("c")
 
@@ -280,22 +384,45 @@ func _update_buttons() -> void:
 	%RefreshButton.disabled = open
 
 
-func _process(_delta: float) -> void:
-	if _port.is_open():
+func _process(delta: float) -> void:
+	if _player.is_playing():
+		_proto.feed(_player.take(delta))
+		_handle_frames()
+		if not _player.is_playing():
+			_stop_playing()
+	elif _port.is_open():
 		_read_frames()
 		if not _streaming and Time.get_ticks_msec() - _asked_at > START_RETRY_MS:
 			_start()
 		_check_alive()
 	_update_status()
+	_update_recording()
 	_update_legend()
 
 
 func _read_frames() -> void:
 	_proto.feed(_port.take())
+	_handle_frames()
+	if _recorder.is_recording():
+		_recorder.commit()
+		if not _recorder.is_recording():  # it gave up
+			_recording_ended()
+
+
+func _handle_frames() -> void:
 	while true:
 		var pkt := _proto.next()
 		if pkt.is_empty():
 			break
+		if _recorder.is_recording():
+			_recorder.add(_proto.raw)
+			if not _recorder.is_recording():
+				_recording_ended()
+		match _proto.raw[2]:
+			NovaProtocol.HELLO:
+				_hello_raw = _proto.raw
+			NovaProtocol.POSE:
+				_pose_raw = _proto.raw
 		_handle(pkt)
 
 
@@ -309,6 +436,7 @@ func _check_alive() -> void:
 		return
 	# Whatever it said last is still waiting to be read, such as why it stopped.
 	_read_frames()
+	_stop_recording()
 	_lost = true
 	_streaming = false
 	_port.close()
@@ -322,6 +450,7 @@ func _handle(pkt: Dictionary) -> void:
 			cloud.configure(pkt["voxel_mm"], pkt["voxel_near_mm"], pkt["voxel_levels"])
 		NovaProtocol.CLEAR:
 			cloud.clear()
+			_first = 0
 		NovaProtocol.POSE:
 			_sensor_pos = NovaProtocol.to_godot(pkt["pos"])
 			_scan_hz = pkt["scan_hz"]
@@ -334,7 +463,11 @@ func _handle(pkt: Dictionary) -> void:
 				sensor.look_at(_sensor_pos + fwd, up if up.length() > 0.5 else Vector3.UP)
 		NovaProtocol.POINTS:
 			var n: int = pkt["count"]
-			var expected: int = cloud.count + cloud.dropped
+			# A recording can start anywhere in a scan. What came before it is not missing.
+			if not _first_known:
+				_first_known = true
+				_first = pkt["first"]
+			var expected: int = _first + cloud.count + cloud.dropped
 			if pkt["first"] > expected:
 				cloud.dropped += pkt["first"] - expected
 			cloud.add_points(pkt["data"], n, _sensor_pos, pkt["unit_mm"])
@@ -371,7 +504,14 @@ func _update_status() -> void:
 		_rate_at = now
 
 	var lines: Array[String] = []
-	if not _port.is_open():
+	if _player.is_playing():
+		lines.append("[color=#60d080]playing slot %d[/color]" % (_slot + 1))
+		lines.append("points  %s" % _grouped(cloud.count))
+		if not _state.is_empty():
+			lines.append_array(_sr18_lines(true))
+		if cloud.is_building():
+			lines.append("[color=#909090]building surface[/color]")
+	elif not _port.is_open():
 		if _lost:
 			lines.append("[color=#ff8080]%s[/color]" % (_message if _failed else "scanner disconnected"))
 		else:
@@ -411,6 +551,41 @@ func _update_status() -> void:
 		if _proto.bad_crc > 0:
 			lines.append("[color=#ffc040]%d bad frames[/color]" % _proto.bad_crc)
 	status.text = "\n".join(lines)
+
+
+func _update_recording() -> void:
+	var recording := _recorder.is_recording()
+	var playing := _player.is_playing()
+	var busy := recording or playing
+	%RecButton.disabled = busy or not _streaming
+	%StopButton.disabled = not busy
+	%PlayButton.disabled = busy or _slots[_slot].is_empty()
+	%LimitList.disabled = busy
+	for i in slot_buttons.size():
+		var button: Button = slot_buttons[i]
+		button.disabled = busy and i != _slot
+		button.mouse_filter = Control.MOUSE_FILTER_IGNORE if busy else Control.MOUSE_FILTER_STOP
+		button.modulate.a = 0.5 if _slots[i].is_empty() and not (recording and i == _slot) else 1.0
+	var held := _slots[_slot]
+	var text := "Slot %d: " % (_slot + 1)
+	if recording:
+		var now := _recorder.progress()
+		text += "recording, last %s kept, %.1f MB" % [_clock(now["seconds"]), now["bytes"] / 1e6]
+	elif playing:
+		text += "playing %s of %s" % [_clock(_player.position), _clock(_player.length)]
+	elif held.is_empty():
+		text += "empty"
+	else:
+		text += "%s, %s, %.1f MB" % [Sensors.ALL[Sensors.find(held["sensor"])]["name"],
+			_clock((held["end"] - held["start"]) / 1000.0), held["bytes"] / 1e6]
+	if _recording_error != "":
+		text += "\n" + _recording_error
+	%RecordingInfo.text = text
+	%RecordingInfo.modulate = Color(1, 0.5, 0.5) if recording or _recording_error != "" else Color.WHITE
+
+
+static func _clock(seconds: float) -> String:
+	return "%d:%04.1f" % [int(seconds / 60), fmod(seconds, 60)]
 
 
 # How the SR18 is doing. A fault does not stop the points, so it has to be said.
