@@ -62,6 +62,68 @@ func wait_for(what: Callable) -> bool:
 	return false
 
 
+# What fill.gdshader does, on the same bytes that it gets.
+func _fill_maths(cloud) -> void:
+	var img: Image = cloud._fill_mat.get_shader_parameter("ends").get_image()
+	var pts: Image = cloud._fill_mat.get_shader_parameter("points").get_image()
+	var lines: PackedInt32Array = cloud._turn["lines"]
+	var wrong := 0
+	var down: Array[Array] = []
+	for i in lines.size() / 2:
+		var p: Array[Vector3] = []
+		var size: Array[float] = []
+		for e in 2:
+			var c := img.get_pixel((i * 2 + e) % img.get_width(), (i * 2 + e) / img.get_width())
+			var at := c.r8 + c.g8 * 256 + c.b8 * 65536
+			wrong += int(at != lines[i * 2 + e])
+			var x := at % 200 * 5
+			p.append(Vector3(pts.get_pixel(x, at / 200).a, pts.get_pixel(x + 1, at / 200).a, pts.get_pixel(x + 2, at / 200).a))
+			size.append(pts.get_pixel(x + 1, at / 200).g)
+			wrong += int(not p[-1].is_equal_approx(cloud.point(at)))
+		var turned := absf(Vector2(p[0].x, p[0].z).angle_to(Vector2(p[1].x, p[1].z)))
+		if turned < 0.55 * size[0] / Vector2(p[0].x, p[0].z).length():
+			down.append([p[0], p[1], size[0], size[1]])
+	check(wrong == 0, "the shader gets the right points")
+	check(down.size() > 0.3 * lines.size() / 2 and down.size() < 0.37 * lines.size() / 2, "a third of the lines go down: %d" % down.size())
+	var made := []
+	for grow: float in [0.5, 1.0, 2.0, 5.0]:
+		var cubes := 0
+		var overlaps := 0
+		var open := 0
+		var numbers := {}
+		for l in down:
+			var a: Vector3 = l[0]
+			var b: Vector3 = l[1]
+			var along := b - a
+			var away := Vector2(a.x + b.x, a.z + b.z).normalized()
+			var side := maxf(absf(along.y), absf(Vector2(along.x, along.z).dot(away)))  # gap * straight
+			var cube := maxf(l[2], l[3]) * grow
+			var space := side - cube
+			var count := clampf(roundf(space / cube), 0, 12)
+			var columns := roundf(TAU / (l[2] / Vector2(a.x, a.z).length()) * 0.9)
+			var number := floorf((atan2(a.x, -a.z) / TAU + 0.5) * columns)
+			if fmod(number, maxf(ceilf(grow * 0.9 - 0.01), 1)) >= 0.5:
+				continue
+			numbers[number] = true
+			if count == 0:
+				continue
+			cubes += int(count)
+			var room := space / count
+			open += int(room > cube * 1.5)
+			var before: float = 0.0
+			var before_size: float = l[2] * grow
+			for k in int(count) + 1:
+				var t := (cube * 0.5 + (k + 0.5) * room) / side if k < count else 1.0
+				var size := minf(lerpf(l[2], l[3], t) * grow, room) if k < count else float(l[3]) * grow
+				overlaps += int((t - before) * side < (size + before_size) * 0.499)
+				before = t
+				before_size = size
+		made.append(cubes)
+		print("  size %.1fx: %d cubes in %d columns, %d lines with gaps left" % [grow, cubes, numbers.size(), open])
+		check(overlaps == 0, "none reaches into another")
+	check(made[1] > 2 * cloud.count and made[0] > made[1] and made[1] > made[2] and made[2] > made[3], "the bigger, the fewer")
+
+
 # The simulated SR18 through the real helper
 func _whole_turns() -> void:
 	m.select_sensor(Sensors.SR18)
@@ -90,6 +152,25 @@ func _whole_turns() -> void:
 		var shown: int = cloud.multimesh.visible_instance_count
 		check((shown == 0 and node != null and node.mesh != null) if mode == 2 else shown == cloud.count,
 			["dots", "voxels", "and the surface are live"][mode])
+	m._on_render_selected(1)
+	check(cloud._fill.visible and cloud._fill.multimesh.visible_instance_count == cloud._turn["lines"].size() / 2,
+		"voxels fill the gaps between the rows: %d lines" % cloud._fill.multimesh.visible_instance_count)
+	_fill_maths(cloud)
+	m._on_render_selected(0)
+	check(not cloud._fill.visible, "dots do not")
+	var turn: Dictionary = cloud._turn.duplicate()
+	var uv2: PackedVector2Array = turn["uv2"].duplicate()
+	for i in 7:
+		uv2[uv2.size() - 1 - i].y = 0
+	turn["uv2"] = uv2
+	cloud.show_turn(turn)
+	check(cloud.multimesh.visible_instance_count == cloud.count - 7, "and leave out points that only close holes")
+	m._on_render_selected(1)
+	m.get_node("%FillButton").button_pressed = false
+	check(not cloud._fill.visible, "nor do voxels with Fill the gaps off")
+	m.get_node("%FillButton").button_pressed = true
+	await wait_for(func(): return cloud.turns > 1)
+	check(cloud._fill.visible, "and on again")
 	var before: int = cloud.turns
 	var began := Time.get_ticks_msec()
 	var worst := 0
@@ -121,6 +202,7 @@ func _run() -> void:
 	check(m._sensor == Sensors.NOVA20 and aim.beams == 20 and aim.reach == 8.0, "starts with the NOVA 20")
 	check(not m._remember, "and tests leave the settings alone")
 	check(not m.get_node("%Sr18Options").visible, "whose options are its own")
+	check(not m.get_node("%FillButton").visible and not m.get_node("%HideDirtyButton").visible, "wherever they are")
 	check(m.get_node("%LatestButton").disabled and not m.get_node("%LatestButton").button_pressed, "and which keeps every point")
 	m.get_node("%SensorViewButton").button_pressed = true
 	m.select_sensor(Sensors.SR18)
@@ -129,6 +211,7 @@ func _run() -> void:
 	check(aim.beams == 0 and not aim._fan.visible and not aim._frustum.visible, "the SR18 shows no beams, nor the view's pyramid")
 	check(not m.get_node("%RaysButton").visible and not m.get_node("%SpotsButton").visible, "nor their checkboxes")
 	check(m.get_node("%LatestButton").button_pressed and not m.get_node("%LatestButton").disabled, "old points are deleted")
+	check(m.get_node("%FillButton").visible and m.get_node("%HideDirtyButton").visible, "it can fill gaps and hide dirt")
 	check(m.get_node("%Sr18Options").visible and m.cloud.render_mode == 0, "and shows its options, and dots")
 
 	var found := Sr18Port.pairs(PackedStringArray(["usb-a-if00", "usb-b-if00", "usb-b-if02", "usb-c-if02"]))
@@ -174,12 +257,33 @@ func _run() -> void:
 
 	var slider: Slider = m.get_node("%VoxelSizeSlider")
 	var row: Control = m.get_node("%VoxelSizeRow")
+	m._on_render_selected(2)
 	check(not row.visible and slider.value == 1.0 and slider.max_value == 5.0, "voxels start at their own size")
 	m._on_render_selected(1)
 	slider.value = 5.0
 	check(row.visible and m.cloud._voxels_mat.get_shader_parameter("grow") == 5.0
 		and m.get_node("%VoxelSizeValue").text == "5.0x", "and a slider makes them up to 5 times as big")
 	slider.value = 1.0
+	m._on_render_selected(2)
+	var depth: Button = m.get_node("%DepthButton")
+	var glow: Button = m.get_node("%GlowButton")
+	var shading: MeshInstance3D = m.get_node("%DepthShading")
+	var env: Environment = m.get_node("%WorldEnvironment").environment
+	check(shading.visible and shading.get_surface_override_material(0).get_shader_parameter("strength") == 2.0
+		and env.glow_enabled and env.glow_intensity == 2.0, "depth shading and glow are on, at 2")
+	depth.button_pressed = false
+	check(not shading.visible and env.glow_enabled, "depth shading can be switched off")
+	depth.button_pressed = true
+	glow.button_pressed = false
+	check(shading.visible and not env.glow_enabled, "and so can the glow")
+	glow.button_pressed = true
+	m._on_render_selected(0)
+	check(not shading.visible and not env.glow_enabled and not m.get_node("%DepthButton").visible
+		and not m.get_node("%GlowButton").visible, "dots have neither")
+	for mode in [1, 2]:
+		m._on_render_selected(mode)
+		check(shading.visible and env.glow_enabled and m.get_node("%DepthButton").visible
+			and m.get_node("%GlowButton").visible, "%s both" % ["", "voxels have", "the surface has"][mode])
 
 	m.select_sensor(Sensors.NOVA20)
 	await process_frame

@@ -1,11 +1,11 @@
 // Runs the Benewake SR18 and passes what it sees on to the Godot viewer, which starts this program.
 //
-//   sr18_bridge --rx PORT --tx PORT [--range M] [--voxel MM] [--flip 0|1] [--dirty 0|1] [--latest 0|1]
+//   sr18_bridge --rx PORT --tx PORT [--range M] [--voxel MM] [--flip 0|1] [--dirty 0|1] [--latest 0|1] [--fill 0|1]
 //   sr18_bridge --sim FILE ...      no sensor: turns made from the ranges that tests/demo.gd wrote
 //
 // Frames go out on stdout, in the format of sketches/nova20_cloud/stream.h and protocol.gd. Lines
 // come in on stdin: "c" forgets the cloud, "X" or the end of the input stops the sensor and quits,
-// and "range", "voxel", "flip", "dirty" and "latest" change the options above. The SDK logs on stderr.
+// and "range", "voxel", "flip", "dirty", "latest" and "fill" change the options above. The SDK logs on stderr.
 //
 // The SDK is Benewake's own, from https://github.com/BenewakeTechnology/SR18. All this ever asks
 // of the sensor is to start, to restart and to hand over its angle file: nothing that is stored.
@@ -61,6 +61,7 @@ struct Options {
     bool flip = false;   // mounted upside down
     bool dirty = true;   // also show what was seen through a dirty part of the window
     bool latest = true;  // each turn replaces the one before, rather than adding to the cloud
+    bool fill = true;    // close small holes in a turn, where nothing came back
 };
 
 // ---- out: A5 5A | type | length u16 | payload | crc, little endian
@@ -126,6 +127,7 @@ bool set_option(Options& o, const std::string& name, const std::string& value) {
     else if (name == "flip") o.flip = v != 0;
     else if (name == "dirty") o.dirty = v != 0;
     else if (name == "latest") o.latest = v != 0;
+    else if (name == "fill") o.fill = v != 0;
     else return false;
     return true;
 }
@@ -398,6 +400,7 @@ int main(int argc, char** argv) {
             if (line == "X") quit = true;
             else if (line == "c") { sieve.forget(); first = 0; send_clear(); }
             else if (space != std::string::npos && set_option(o, line.substr(0, space), line.substr(space + 1))) {
+                if (line.substr(0, space) == "fill") continue;  // the next turn is simply made that way
                 sieve.reset(o.voxel);
                 first = 0;
                 send_clear();
@@ -433,11 +436,14 @@ int main(int argc, char** argv) {
                     s.refl = p.intensity;
                     const float r = s.p.len();
                     s.ok = r > BLIND_M + 0.01f && r <= o.range && (o.dirty || !dirty);
+                    s.beyond = r > o.range;
                 }
                 dirty_percent = hits ? (int)std::lround(100.0 * seen_dirty / hits) : 0;
                 turn.drop_strays();
-                if (o.latest) send_turn(Picture(turn));
-                else send_points(sieve.take(turn), first);
+                if (o.latest) {
+                    if (o.fill) turn.fill_holes();
+                    send_turn(Picture(turn));
+                } else send_points(sieve.take(turn), first);
                 ++turns;
             }
         }

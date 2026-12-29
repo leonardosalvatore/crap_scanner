@@ -13,7 +13,10 @@ const SETTINGS := "user://settings.cfg"
 # What the SR18's lists offer.
 const RANGES_M: Array[int] = [5, 10, 20, 30, 50]
 const VOXELS_MM: Array[int] = [25, 50, 100, 200]
-const SR18_DEFAULTS := {"range": 50, "voxel": 50, "flip": 0, "dirty": 1, "latest": 1}  # as in sr18/bridge.cpp
+const SR18_DEFAULTS := {"range": 50, "voxel": 50, "flip": 0, "dirty": 1, "latest": 1, "fill": 1}  # as in sr18/bridge.cpp
+# How strong these are when switched on
+const DEPTH_SHADING := 2.0
+const GLOW := 2.0
 const FAULT_LEVELS := {1: "warning", 2: "SHUT DOWN", 3: "standby"}
 
 @onready var cloud: Node = %Cloud
@@ -121,11 +124,16 @@ func _set_up_sensors() -> void:
 	%VoxelList.select(VOXELS_MM.find(_options["voxel"]))
 	%FlipButton.button_pressed = _options["flip"] != 0
 	%HideDirtyButton.button_pressed = _options["dirty"] == 0
+	%FillButton.button_pressed = _options["fill"] != 0
+	cloud.set_filling(_options["fill"] != 0)
 	%SensorList.item_selected.connect(select_sensor)
 	%RangeList.item_selected.connect(func(i: int): _set_option("range", RANGES_M[i]))
 	%VoxelList.item_selected.connect(func(i: int): _set_option("voxel", VOXELS_MM[i]))
 	%FlipButton.toggled.connect(func(on: bool): _set_option("flip", int(on)))
 	%HideDirtyButton.toggled.connect(func(on: bool): _set_option("dirty", int(not on)))
+	%FillButton.toggled.connect(func(on: bool):
+		cloud.set_filling(on)
+		_set_option("fill", int(on)))
 	%LatestButton.toggled.connect(func(on: bool): _set_option("latest", int(on)))
 	_set_up_recordings(saved)
 	%VoxelSizeSlider.value_changed.connect(func(factor: float):
@@ -133,9 +141,29 @@ func _set_up_sensors() -> void:
 		%VoxelSizeValue.text = "%.1fx" % factor)
 	%VoxelSizeSlider.drag_ended.connect(func(_changed: bool): _save())
 	%VoxelSizeSlider.value = float(saved.get_value("view", "voxel_factor", 1.0))
+	# Older versions saved these as numbers, 0 being off.
+	%DepthButton.button_pressed = bool(saved.get_value("view", "depth_shading", true))
+	%GlowButton.button_pressed = bool(saved.get_value("view", "glow", true))
+	for b: Button in [%DepthButton, %GlowButton]:
+		b.toggled.connect(func(_on: bool):
+			_update_look()
+			_save())
+	_update_look()
 	var last := Sensors.find(saved.get_value("sensor", "id", "nova20"))
 	if last != _sensor:
 		select_sensor(last)
+
+
+# Depth shading and glow are for voxels and the surface. Dots stay plain points.
+func _update_look() -> void:
+	var on: bool = cloud.render_mode != cloud.Render.DOTS
+	%DepthButton.visible = on
+	%GlowButton.visible = on
+	%DepthShading.visible = on and %DepthButton.button_pressed
+	%DepthShading.get_surface_override_material(0).set_shader_parameter("strength", DEPTH_SHADING)
+	var environment: Environment = %WorldEnvironment.environment
+	environment.glow_enabled = on and %GlowButton.button_pressed
+	environment.glow_intensity = GLOW
 
 
 func _set_up_recordings(saved: ConfigFile) -> void:
@@ -184,6 +212,8 @@ func select_sensor(sensor: int) -> void:
 	%Aim.set_sensor(sensor)
 	%Title.text = Sensors.ALL[sensor]["title"]
 	%Sr18Options.visible = sensor == Sensors.SR18
+	%FillButton.visible = sensor == Sensors.SR18
+	%HideDirtyButton.visible = sensor == Sensors.SR18
 	# The NOVA 20 has beams to show, but no turns: nothing tells when a point has had its time.
 	%RaysButton.visible = %Aim.beams > 0
 	%SpotsButton.visible = %Aim.beams > 0
@@ -220,6 +250,8 @@ func _save() -> void:
 	file.set_value("recording", "slot", _slot)
 	file.set_value("recording", "limit_mb", _limit_mb)
 	file.set_value("view", "voxel_factor", %VoxelSizeSlider.value)
+	file.set_value("view", "depth_shading", %DepthButton.button_pressed)
+	file.set_value("view", "glow", %GlowButton.button_pressed)
 	file.save(SETTINGS)
 
 
@@ -399,6 +431,7 @@ func _on_clear_pressed() -> void:
 func _on_render_selected(index: int) -> void:
 	cloud.set_render_mode(index as int)
 	%VoxelSizeRow.visible = cloud.render_mode == cloud.Render.VOXELS
+	_update_look()
 	# The buttons are a group, so lighting one up puts the others out. R comes through here too.
 	(render_buttons[index] as Button).button_pressed = true
 

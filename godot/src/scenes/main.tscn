@@ -1,4 +1,4 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=19 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/cloud.gd" id="2_cloud"]
@@ -9,6 +9,7 @@
 [ext_resource type="Script" path="res://scripts/range_rings.gd" id="8_range"]
 
 [ext_resource type="Shader" path="res://scripts/legend.gdshader" id="5_legend"]
+[ext_resource type="Shader" path="res://scripts/depth_shading.gdshader" id="9_depth"]
 
 [sub_resource type="ShaderMaterial" id="Legend_mat"]
 shader = ExtResource("5_legend")
@@ -30,6 +31,20 @@ ambient_light_color = Color(0.6, 0.65, 0.75, 1)
 ambient_light_energy = 0.42
 reflected_light_source = 1
 tonemap_mode = 2
+glow_enabled = true
+glow_intensity = 0.5
+glow_strength = 1.0
+glow_bloom = 0.0
+glow_blend_mode = 1
+glow_hdr_threshold = 0.2
+glow_hdr_scale = 2.0
+
+[sub_resource type="QuadMesh" id="Depth_mesh"]
+size = Vector2(2, 2)
+
+[sub_resource type="ShaderMaterial" id="Depth_mat"]
+render_priority = -128
+shader = ExtResource("9_depth")
 
 [sub_resource type="SphereMesh" id="Sensor_mesh"]
 radius = 0.03
@@ -46,7 +61,15 @@ script = ExtResource("1_main")
 
 [node name="World" type="Node3D" parent="."]
 
+[node name="DepthShading" type="MeshInstance3D" parent="World"]
+unique_name_in_owner = true
+cast_shadow = 0
+extra_cull_margin = 16384.0
+mesh = SubResource("Depth_mesh")
+surface_material_override/0 = SubResource("Depth_mat")
+
 [node name="WorldEnvironment" type="WorldEnvironment" parent="World"]
+unique_name_in_owner = true
 environment = SubResource("Env_1")
 
 [node name="Sun" type="DirectionalLight3D" parent="World"]
@@ -159,11 +182,6 @@ layout_mode = 2
 unique_name_in_owner = true
 layout_mode = 2
 text = "Mounted upside down"
-
-[node name="HideDirtyButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "Hide dirty window points"
 
 [node name="PortLabel" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
@@ -353,11 +371,36 @@ layout_mode = 2
 text = "1.0x"
 horizontal_alignment = 2
 
+[node name="DepthButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+button_pressed = true
+layout_mode = 2
+text = "Depth shading"
+
+[node name="GlowButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+button_pressed = true
+layout_mode = 2
+text = "Glow"
+
 [node name="NetButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Net on surface"
+
+[node name="FillButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+button_pressed = true
+layout_mode = 2
+text = "Fill the gaps"
+
+[node name="HideDirtyButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "Hide dirty window points"
 
 [node name="RaysButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true

@@ -27,6 +27,8 @@ struct Sample {
     Vec p;
     uint8_t refl = 0;
     bool ok = false;  // something was hit, within the range asked for
+    bool beyond = false;  // something was hit, but further away than that
+    bool made = false;  // nothing was, and this closes a hole. See Turn::fill_holes
 };
 
 struct Point {
@@ -115,6 +117,39 @@ public:
         for (size_t i : strays) samples[i].ok = false;
     }
 
+    // Closes small holes, where nothing came back: off something dark or shiny, or through dirt. Only
+    // between two samples that can be on the same surface, and never where something was seen further
+    // away. Returns how many samples were made up.
+    int fill_holes() {
+        constexpr int WIDEST = 12;  // columns
+        int made = 0;
+        for (int ch = 0; ch < CHANNELS; ++ch) {
+            int from = 0;
+            while (from < columns && !at(ch, from).ok) ++from;
+            if (from == columns) continue;
+            for (int k = 1, last = 0; k <= columns; ++k) {
+                if (!at(ch, from + k).ok) continue;
+                const int run = k - last - 1;
+                if (run > 0 && run <= WIDEST && same_surface(at(ch, from + last), at(ch, from + k))) {
+                    const Sample a = at(ch, from + last), b = at(ch, from + k);
+                    for (int i = 1; i <= run; ++i)
+                        made += make(ch, from + last + i, a, b, (float)i / (run + 1));
+                }
+                last = k;
+            }
+        }
+        // Then a single row missing between two others
+        const std::vector<Sample> was = samples;
+        auto then = [&](int ch, int col) -> const Sample& { return was[(size_t)ch * columns + wrap(col)]; };
+        for (int ch = 1; ch + 1 < CHANNELS; ++ch) for (int col = 0; col < columns; ++col) {
+            if (then(ch, col).ok) continue;
+            const Sample& a = then(ch - 1, col + ahead[ch] - ahead[ch - 1]);
+            const Sample& b = then(ch + 1, col + ahead[ch] - ahead[ch + 1]);
+            if (a.ok && b.ok && same_surface(a, b)) made += make(ch, col, a, b, 0.5f);
+        }
+        return made;
+    }
+
     // Which way the surface faces at a sample: a plane through what lies around it, on its own
     // channel and the ones above and below. Neighbours that are far off in space count for little,
     // as they are likely to be on something else.
@@ -174,6 +209,23 @@ public:
     }
 
 private:
+    static bool same_surface(const Sample& a, const Sample& b) {
+        const float ra = a.p.len(), rb = b.p.len(), gap = (a.p - b.p).len();
+        const float apart = std::sqrt(std::max(0.0f, 2 - 2 * a.p.dot(b.p) / (ra * rb)));
+        return gap < 0.5f && std::fabs(ra - rb) < 0.05f + 2 * apart * std::min(ra, rb);
+    }
+
+    // Along a flat surface it is one over the distance that changes evenly with the angle.
+    bool make(int ch, int col, const Sample& a, const Sample& b, float t) {
+        Sample& s = samples[(size_t)ch * columns + wrap(col)];
+        if (s.beyond) return false;
+        const float ra = a.p.len(), rb = b.p.len();
+        const Vec d = a.p * ((1 - t) / ra) + b.p * (t / rb);
+        s.p = d * (1 / (d.len() * ((1 - t) / ra + t / rb)));
+        s.refl = (uint8_t)std::lround(a.refl * (1 - t) + b.refl * t);
+        return s.ok = s.made = true;
+    }
+
     // Seen at a low angle, the floor is metres further away for the next channel, too far to be taken
     // for a neighbour. But it is just as high.
     bool level(int ch, int col) const {
@@ -269,9 +321,11 @@ struct Picture {
         const int cols = t.columns;
         std::vector<int32_t> index(t.samples.size(), -1);
         std::vector<Vec> at;
-        for (int ch = 0; ch < CHANNELS; ++ch) for (int col = 0; col < cols; ++col) {
+        // Those made up come last and count as never scanned, which is how the viewer knows them.
+        for (const bool made : {false, true}) for (int ch = 0; ch < CHANNELS; ++ch) for (int col = 0; col < cols; ++col) {
             const Sample& s = t.at(ch, col);
-            if (!s.ok) continue;
+            if (!s.ok || s.made != made) continue;
+            const float passes = made ? 0 : Sieve::PASSES;
             index[(size_t)ch * cols + col] = (int32_t)at.size();
             const Vec p = godot(s.p), n = godot(t.normal(ch, col));
             const float r = p.len();
@@ -287,10 +341,10 @@ struct Picture {
             range.push_back(r);
             refl.push_back(s.refl);
             put(uv, {r, s.refl / 255.0f});
-            put(uv2, {r * 6.2832f / cols, Sieve::PASSES});  // size of a mesh cell; nothing left to scan
+            put(uv2, {r * 6.2832f / cols, passes});  // size of a mesh cell; nothing left to scan
             put(instances, {c, 0, -sn, p.x, 0, size, 0, p.y, sn, 0, c, p.z,
                             n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 1,
-                            r, (float)s.refl, Sieve::PASSES, 1});
+                            r, (float)s.refl, passes, 1});
         }
         // Neighbours in the turn are neighbours in the room, unless one is well behind the other.
         auto id = [&](int ch, int col) { return index[(size_t)ch * cols + ((col % cols) + cols) % cols]; };
@@ -298,7 +352,11 @@ struct Picture {
             if (a < 0 || b < 0) return false;
             const float ra = range[a], rb = range[b];
             const float apart = std::sqrt(std::max(0.0f, 2 - 2 * at[a].dot(at[b]) / (ra * rb)));
-            return std::fabs(ra - rb) < 0.05f + 4 * apart * std::min(ra, rb);
+            if (std::fabs(ra - rb) < 0.05f + 4 * apart * std::min(ra, rb)) return true;
+            // Seen at a low angle, the next row on a floor is far behind, but as high and as level.
+            const Vec d = at[a] - at[b];
+            return std::fabs(nrm[3 * a + 1]) > 0.9f && std::fabs(nrm[3 * b + 1]) > 0.9f
+                && std::fabs(d.y) < 0.03f + 0.02f * d.len();
         };
         std::vector<uint8_t> drawn(t.samples.size());  // which of a sample's three lines are
         auto line = [&](int which, int ch, int col, int a, int b) {

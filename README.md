@@ -339,8 +339,9 @@ then **Connect**. The viewer remembers the choice.
 | **Mounted upside down** | Turns the cloud the right way up |
 | **Hide dirty window points** | Leaves out what was seen through a dirty part of the window |
 | **Delete old points** | On: every turn replaces the one before, so the view is live and things that move leave no trail. Off: points add up as with the NOVA 20 until you clear them |
+| **Fill the gaps** | Puts extra voxels between the sensor's 18 rows, as many as fit at the chosen **Voxel size** without overlapping, and closes small holes where nothing came back, there and in the surface. **Dots** shows only what was measured. Both are worked out from the points around them, not measured. Only while **Delete old points** is on. Recordings hold the closed holes, and the extra voxels are added when played |
 
-Changing any of them starts the cloud over. The status shows the motor speed, lost data, how dirty
+**Fill the gaps** and **Hide dirty window points** are further down, below **Net on surface**. Changing any of them but **Fill the gaps** starts the cloud over. The status shows the motor speed, lost data, how dirty
 the window is, and faults in red: points can keep coming while the sensor reports one, `0x0116` for
 example if its supply voltage is off.
 
@@ -380,6 +381,10 @@ The three buttons under **Render as** pick how the cloud is drawn, and the one i
 | **Dots** | One screen-space point per sample. Fastest, and the easiest way to judge coverage |
 | **Voxels** | A cube per sample, the size of the firmware's dedup grid: 25 mm near the scanner, larger further away. Reads as solid geometry. For live SR18 turns, a cube grows with its distance instead, 9 mm wide for each metre, so that neighbours in a row do not overlap. The **Voxel size** slider draws every cube 0.2 to 5 times that size |
 | **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, holes up to about 25 cm across are closed, and larger places that were never scanned stay open. Flat areas are merged into large triangles, and detail stays where the shape needs it. **Net on surface** draws the triangles' outlines over it, which makes the shape easier to read |
+
+With **Voxels** and **Surface**, two switches set the look. **Depth shading** (eye-dome lighting) darkens
+the edges of whatever stands in front of something else, which makes shapes easier to tell apart.
+**Glow** lets bright parts shine into the dark around them.
 
 The window can show the scan twice. The **main view** fills it, and watches the scan from behind and
 above the scanner, following what is being scanned and staying inside the walls found so far. Drag

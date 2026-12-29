@@ -13,6 +13,9 @@ enum Render { DOTS, VOXELS, SURFACE }
 enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE, NONE }  # as in palette.gdshaderinc
 
 const FLOATS := 20  # per instance in a MultiMesh: 12 of the transform, 4 of the colour, 4 of ours
+const FILL_STEPS := 12  # cubes that fit between two rows of a turn, as in fill.gdshader
+const FILL_POINTS := 200  # points per row of the texture that hands them to it
+const FILL_ENDS := 1024  # and ends of lines
 const FIT_MS := 1000  # how often the colour scales are fitted to the scan
 const FIT_SAMPLES := 2000
 const FIT_EASE_S := 0.7
@@ -46,6 +49,10 @@ var _voxels_mat := ShaderMaterial.new()
 var _mm: MultiMesh
 var _turn := {}  # the one on show
 var _turn_mm: MultiMesh  # as _mm, for whole turns
+var _measured := 0  # points of the turn before those that only close holes, which dots leave out
+var _fill := MultiMeshInstance3D.new()  # the voxels between the rows of a turn
+var _fill_mat := ShaderMaterial.new()
+var _filling := true
 var _surface := preload("res://scripts/surface.gd").new()
 var _surfaced := 0  # points handed to the surface so far. Hidden or not: the beams end on it
 
@@ -59,8 +66,40 @@ func _ready() -> void:
 	_surface.reset(voxel_size())
 	_dots_mat.shader = preload("res://scripts/dots.gdshader")
 	_voxels_mat.shader = preload("res://scripts/voxels.gdshader")
+	_fill_mat.shader = preload("res://scripts/fill.gdshader")
+	_fill.multimesh = _new_multimesh(0)
+	_fill.multimesh.mesh = _stack()
+	_fill.material_override = _fill_mat
+	_fill.visible = false
+	add_child(_fill)
 	_reset_scales()
 	_apply_render_mode()
+
+
+# FILL_STEPS cubes in one mesh, each with its number in UV2.
+static func _stack() -> ArrayMesh:
+	var box := BoxMesh.new().get_mesh_arrays()
+	var corners: PackedVector3Array = box[Mesh.ARRAY_VERTEX]
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var numbers := PackedVector2Array()
+	var index := PackedInt32Array()
+	for k in FILL_STEPS:
+		for i: int in box[Mesh.ARRAY_INDEX]:
+			index.append(i + vertices.size())
+		vertices.append_array(corners)
+		normals.append_array(box[Mesh.ARRAY_NORMAL])
+		for i in corners.size():
+			numbers.append(Vector2(k, 0))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV2] = numbers
+	arrays[Mesh.ARRAY_INDEX] = index
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 static func _new_multimesh(room: int) -> MultiMesh:
@@ -102,6 +141,7 @@ func clear() -> void:
 	if turns > 0:
 		turns = 0
 		_turn = {}
+		_fill.visible = false
 		multimesh = _mm
 		_make_room()
 	count = 0
@@ -170,9 +210,13 @@ func show_turn(turn: Dictionary) -> void:
 	buffer.resize(_turn_mm.instance_count * FLOATS)
 	if not buffer.is_empty():
 		_turn_mm.buffer = buffer
-	_turn_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
+	_measured = count
+	while _measured > 0 and turn["uv2"][_measured - 1].y == 0.0:
+		_measured -= 1
+	_turn_mm.visible_instance_count = _shown_points()
 	if render_mode == Render.SURFACE:
 		_show_turn_surface()
+	_show_fill()
 
 
 func _show_turn_surface() -> void:
@@ -186,9 +230,43 @@ func _show_turn_surface() -> void:
 	_surface.show_turn(arrays, _turn["lines"])
 
 
+# Fills the space between the rows of a turn with voxels.
+func set_filling(on: bool) -> void:
+	_filling = on
+	_show_fill()
+
+
+func _shown_points() -> int:
+	if render_mode == Render.SURFACE:
+		return 0
+	return _measured if render_mode == Render.DOTS and turns > 0 else count
+
+
+func _show_fill() -> void:
+	_fill.visible = _filling and render_mode == Render.VOXELS and turns > 0 and not _turn["lines"].is_empty()
+	if not _fill.visible:
+		return
+	var lines: PackedInt32Array = _turn["lines"]
+	var n := lines.size() / 2
+	_fill_mat.set_shader_parameter("points", _texture(_turn["instances"].to_byte_array(),
+		FILL_POINTS * FLOATS / 4, 16, Image.FORMAT_RGBAF))
+	_fill_mat.set_shader_parameter("ends", _texture(lines.to_byte_array(), FILL_ENDS, 4, Image.FORMAT_RGBA8))
+	if n > _fill.multimesh.instance_count:
+		_fill.multimesh.instance_count = n + n / 8
+	_fill.multimesh.visible_instance_count = n
+
+
+# Bytes as they are, for a shader to look things up in.
+static func _texture(bytes: PackedByteArray, width: int, texel: int, format: Image.Format) -> ImageTexture:
+	var height := ceili(float(bytes.size()) / (width * texel))
+	bytes.resize(width * height * texel)
+	return ImageTexture.create_from_image(Image.create_from_data(width, height, false, format, bytes))
+
+
 # Draws every voxel this many times its size, whatever that is at its distance.
 func set_voxel_factor(factor: float) -> void:
 	_voxels_mat.set_shader_parameter("grow", factor)
+	_fill_mat.set_shader_parameter("grow", factor)
 
 
 func set_render_mode(mode: Render) -> void:
@@ -308,7 +386,7 @@ static func _ends(v: PackedFloat32Array, low: float, high: float, apart: float) 
 
 func _update_colour() -> void:
 	var ends: Vector2 = _shown[colour_mode]
-	for mat: ShaderMaterial in [_dots_mat, _voxels_mat] + _surface.materials():
+	for mat: ShaderMaterial in [_dots_mat, _voxels_mat, _fill_mat] + _surface.materials():
 		mat.set_shader_parameter("mode", colour_mode)
 		mat.set_shader_parameter("lo", ends.x)
 		mat.set_shader_parameter("hi", ends.y)
@@ -385,7 +463,8 @@ func _apply_render_mode() -> void:
 	# The other modes do not draw it, and there may be no next turn: the sensor or a recording may have ended.
 	if render_mode == Render.SURFACE and turns > 0:
 		_show_turn_surface()
-	multimesh.visible_instance_count = 0 if render_mode == Render.SURFACE else count
+	_show_fill()
+	multimesh.visible_instance_count = _shown_points()
 	if render_mode == Render.DOTS:
 		# PointMesh draws one screen-space point per instance, sized in pixels.
 		_mm.mesh = PointMesh.new()

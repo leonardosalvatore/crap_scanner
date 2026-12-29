@@ -115,7 +115,36 @@ int main() {
     check(all.nearest > 0.5f && all.furthest < 6, "and its nearest and furthest point");
     check(std::fabs(v3(all.pos, 0).y - 2) < 0.1f && v3(all.pos, 0).z < -2 && v3(all.nrm, 0).y < -0.8f,
           "the ceiling ahead is up, in front and faces down in Godot's axes");
+    // Holes: 8 columns, 40 columns, 8 columns through which something further away was seen, and one row
+    measure();
+    auto gone = [&](int ch, int from, int count, bool beyond) {
+        for (int k = from; k < from + count; ++k) { Sample& x = t.samples[ch * 600 + k]; x.ok = false; x.beyond = beyond; }
+    };
+    for (int ch = 4; ch < 7; ++ch) { gone(ch, 100, 8, false); gone(ch, 200, 40, false); gone(ch, 300, 8, true); }
+    gone(10, 400, 100, false);
+    gone(8, 598, 2, false); gone(8, 0, 3, false);  // across the seam of the circle
+    const std::vector<Sample> holes = t.samples;
+    const int made = t.fill_holes();
+    int filled = 0, off = 0;
+    for (int c = 0; c < 18; ++c) for (int k = 0; k < 600; ++k) {
+        if (holes[c * 600 + k].ok || !t.at(c, k).ok) continue;
+        ++filled;
+        Vec n;
+        const Vec p = t.at(c, k).p;
+        off += std::fabs(room(p * (1 / p.len()), n) - p.len()) > 0.08f;
+    }
+    std::printf("  %d made up, %d of them more than 8 cm off\n", made, off);
+    check(made == filled && t.at(5, 104).ok && t.at(10, 450).ok && t.at(8, 599).ok && t.at(8, 1).ok, "small holes are closed");
+    check(!t.at(5, 220).ok, "a large one stays open");
+    check(!t.at(5, 303).ok, "and so does one with something behind it");
+    check(off < made / 20, "what fills them lies on the wall");
+    const Picture closed(t);
+    const size_t all_points = closed.range.size();
+    size_t last = all_points;
+    while (last > 0 && closed.uv2[2 * last - 1] == 0) --last;
+    check(all_points - last == (size_t)made && closed.uv2[1] > 0, "and comes last, marked as made up");
     t.samples.assign(18 * 600, {});
+    check(t.fill_holes() == 0, "and nothing comes from nothing");
     check(s.take(t).empty() && Picture(t).triangles.empty(), "nothing hit, nothing sent");
     std::printf(fails ? "FAILED %d\n" : "PASSED\n", fails);
     return fails;
