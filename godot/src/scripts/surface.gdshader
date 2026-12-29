@@ -19,4 +19,9 @@ void fragment() {
 	ALBEDO = colour_of(height, UV.x, UV.y * 255.0, UV2.y, normalize(world_n))
 		* contour(UV.x, fwidth(UV.x)) * brightness;
 	ROUGHNESS = 0.9;
+	if (mode == NONE) {
+		// Black like the background: only the net shows, and what is behind the surface stays hidden.
+		ALBEDO = vec3(0.0);
+		SPECULAR = 0.0;
+	}
 }

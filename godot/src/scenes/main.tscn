@@ -89,65 +89,120 @@ theme_override_constants/separation = 3
 
 [node name="Panel" type="PanelContainer" parent="UI/Screen"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(270, 0)
+custom_minimum_size = Vector2(282, 0)
 layout_mode = 2
 
-[node name="Margin" type="MarginContainer" parent="UI/Screen/Panel"]
+[node name="Scroll" type="ScrollContainer" parent="UI/Screen/Panel"]
 layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="Margin" type="MarginContainer" parent="UI/Screen/Panel/Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
 theme_override_constants/margin_left = 10
 theme_override_constants/margin_top = 10
 theme_override_constants/margin_right = 10
 theme_override_constants/margin_bottom = 10
 
-[node name="Box" type="VBoxContainer" parent="UI/Screen/Panel/Margin"]
+[node name="Box" type="VBoxContainer" parent="UI/Screen/Panel/Scroll/Margin"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Title" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+[node name="Title" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
 layout_mode = 2
-text = "NOVA20 scanner"
+text = "NOVA 20 scanner"
 
-[node name="PortLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+[node name="SensorLabel" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Sensor options"
+
+[node name="SensorList" type="OptionButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Sr18Options" type="VBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+
+[node name="RangeRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options"]
+layout_mode = 2
+
+[node name="Label" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options/RangeRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Maximum range"
+
+[node name="RangeList" type="OptionButton" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options/RangeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="VoxelRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options"]
+layout_mode = 2
+
+[node name="Label" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options/VoxelRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Smallest voxel"
+
+[node name="VoxelList" type="OptionButton" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options/VoxelRow"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="FlipButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Mounted upside down"
+
+[node name="HideDirtyButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box/Sr18Options"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Hide dirty window points"
+
+[node name="PortLabel" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Serial port"
 
-[node name="PortList" type="OptionButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="PortList" type="OptionButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 clip_text = true
 fit_to_longest_item = false
 
-[node name="PortRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
+[node name="PortRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="RefreshButton" type="Button" parent="UI/Screen/Panel/Margin/Box/PortRow"]
+[node name="RefreshButton" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/PortRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Refresh"
 
-[node name="ConnectButton" type="Button" parent="UI/Screen/Panel/Margin/Box/PortRow"]
+[node name="ConnectButton" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/PortRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Connect"
 
-[node name="Sep1" type="HSeparator" parent="UI/Screen/Panel/Margin/Box"]
+[node name="Sep1" type="HSeparator" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 
-[node name="RenderLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+[node name="RenderLabel" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Render as"
 
-[node name="RenderRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
+[node name="RenderRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Dots" type="Button" parent="UI/Screen/Panel/Margin/Box/RenderRow"]
+[node name="Dots" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/RenderRow"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -155,7 +210,7 @@ toggle_mode = true
 button_group = SubResource("Render_group")
 text = "Dots"
 
-[node name="Voxels" type="Button" parent="UI/Screen/Panel/Margin/Box/RenderRow"]
+[node name="Voxels" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/RenderRow"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -163,7 +218,7 @@ toggle_mode = true
 button_group = SubResource("Render_group")
 text = "Voxels"
 
-[node name="Surface" type="Button" parent="UI/Screen/Panel/Margin/Box/RenderRow"]
+[node name="Surface" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/RenderRow"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -172,48 +227,88 @@ button_pressed = true
 button_group = SubResource("Render_group")
 text = "Surface"
 
-[node name="NetButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="VoxelSizeRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Label" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/VoxelSizeRow"]
+layout_mode = 2
+text = "Voxel size"
+
+[node name="VoxelSizeSlider" type="HSlider" parent="UI/Screen/Panel/Scroll/Margin/Box/VoxelSizeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+focus_mode = 0
+min_value = 0.2
+max_value = 5.0
+step = 0.1
+value = 1.0
+scrollable = false
+
+[node name="VoxelSizeValue" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/VoxelSizeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+text = "1.0x"
+horizontal_alignment = 2
+
+[node name="NetButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Net on surface"
 
-[node name="RaysButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="RaysButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Laser rays"
 
-[node name="SpotsButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="SpotsButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Impact spots"
 
-[node name="RangeButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="LatestButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+disabled = true
+text = "Delete old points"
+
+[node name="RangeButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 text = "Drawing range"
 
-[node name="CameraButton" type="CheckButton" parent="UI/Screen/Panel/Margin/Box"]
+[node name="CameraButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 button_pressed = true
 text = "Camera animation"
 
-[node name="ColourLabel" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+[node name="SensorViewButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Sensor view"
+
+[node name="ColourLabel" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "Colour by"
 
-[node name="ColourGrid" type="GridContainer" parent="UI/Screen/Panel/Margin/Box"]
+[node name="ColourGrid" type="GridContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/h_separation = 6
 theme_override_constants/v_separation = 6
 columns = 2
 
-[node name="Height" type="Button" parent="UI/Screen/Panel/Margin/Box/ColourGrid"]
+[node name="Height" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -222,7 +317,7 @@ button_pressed = true
 button_group = SubResource("Colour_group")
 text = "Height"
 
-[node name="Distance" type="Button" parent="UI/Screen/Panel/Margin/Box/ColourGrid"]
+[node name="Distance" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -230,7 +325,7 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "Distance"
 
-[node name="Surface" type="Button" parent="UI/Screen/Panel/Margin/Box/ColourGrid"]
+[node name="Surface" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -238,7 +333,7 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "Surface"
 
-[node name="Reflectivity" type="Button" parent="UI/Screen/Panel/Margin/Box/ColourGrid"]
+[node name="Reflectivity" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -246,7 +341,7 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "Reflectivity"
 
-[node name="Coverage" type="Button" parent="UI/Screen/Panel/Margin/Box/ColourGrid"]
+[node name="Coverage" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
@@ -254,46 +349,54 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "Coverage"
 
-[node name="LegendStrip" type="ColorRect" parent="UI/Screen/Panel/Margin/Box"]
+[node name="None" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
+toggle_mode = true
+button_group = SubResource("Colour_group")
+text = "None"
+
+[node name="LegendStrip" type="ColorRect" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 material = SubResource("Legend_mat")
 custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 
-[node name="LegendRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
+[node name="LegendRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 
-[node name="LegendLow" type="Label" parent="UI/Screen/Panel/Margin/Box/LegendRow"]
+[node name="LegendLow" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/LegendRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 12
 
-[node name="LegendHigh" type="Label" parent="UI/Screen/Panel/Margin/Box/LegendRow"]
+[node name="LegendHigh" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box/LegendRow"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 
-[node name="ViewRow" type="HBoxContainer" parent="UI/Screen/Panel/Margin/Box"]
+[node name="ViewRow" type="HBoxContainer" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="ResetViewButton" type="Button" parent="UI/Screen/Panel/Margin/Box/ViewRow"]
+[node name="ResetViewButton" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ViewRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Reset view"
 
-[node name="ClearButton" type="Button" parent="UI/Screen/Panel/Margin/Box/ViewRow"]
+[node name="ClearButton" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ViewRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Clear"
 
-[node name="Sep2" type="HSeparator" parent="UI/Screen/Panel/Margin/Box"]
+[node name="Sep2" type="HSeparator" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 
-[node name="Status" type="RichTextLabel" parent="UI/Screen/Panel/Margin/Box"]
+[node name="Status" type="RichTextLabel" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 130)
 layout_mode = 2
@@ -301,11 +404,12 @@ bbcode_enabled = true
 fit_content = true
 scroll_active = false
 
-[node name="Hint" type="Label" parent="UI/Screen/Panel/Margin/Box"]
+[node name="Hint" type="Label" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.6, 0.6, 0.65, 1)
 theme_override_font_sizes/font_size = 12
 text = "Main view: drag or arrows = turn
+Q / E = turn left / right
 right drag or WASD = pan
 Either view: wheel = zoom
 Sensor window: bar moves, edges resize
@@ -331,6 +435,7 @@ script = ExtResource("3_auto")
 
 [node name="SensorWindow" type="Control" parent="UI"]
 unique_name_in_owner = true
+visible = false
 anchors_preset = -1
 offset_left = 706.0
 offset_top = 14.0

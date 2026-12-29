@@ -22,3 +22,6 @@ build/
 .idea/
 *.swp
 .DS_Store
+
+# Benewake's SR18 SDK, downloaded by sr18/get_sdk.sh
+/sr18/sdk/

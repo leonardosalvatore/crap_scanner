@@ -4,7 +4,8 @@ Build a handheld 3D scanner from a Waveshare **ESP32-S3-Touch-AMOLED-1.8** board
 **Benewake NOVA 20** solid-state line LiDAR. The ESP32 reads the 20 LiDAR channels over UART,
 uses the board's IMU to work out where each ray is pointing, and draws a live 3D point cloud on
 the AMOLED screen. It can also stream the cloud over USB to a **Godot desktop viewer** that keeps
-the whole session and renders it as dots, voxels or shaded triangles.
+the whole session and renders it as dots, voxels or shaded triangles. The viewer also takes a
+**Benewake SR18**, a 360° LiDAR that plugs straight into the PC.
 
 **Online demos:** https://www.youtube.com/shorts/PyxGydQC7p0
 
@@ -317,11 +318,44 @@ camera you can fly around it.
 ./run.sh          # downloads the engine on first run, then opens the viewer
 ./run.sh -e       # open the project in the Godot editor instead
 ./run.sh --sim    # play a simulated 360 degree scan, no scanner needed
+./run.sh --sim sr18  # the same place seen live by a simulated SR18, with a ball going round it
 ```
 
 `get_godot.sh` fetches the latest stable Godot 4 for Linux from GitHub into `godot/`. The binary
 is gitignored, so only the scripts and the project in `godot/src/` are versioned. Re-run it with
 `--force` to upgrade.
+
+### With a Benewake SR18 instead
+
+The [SR18](https://github.com/BenewakeTechnology/SR18) sees 360° around itself and 48° up and down, up
+to 50 m away, 54,000 points a second. It needs neither the ESP32 nor its firmware: its adapter box plugs
+into the PC, and it needs a power supply of its own, 12 to 16 V. Pick **SR18** under **Sensor options**,
+then **Connect**. The viewer remembers the choice.
+
+| Option | What it does |
+|---|---|
+| **Maximum range** | Leaves out everything further away |
+| **Smallest voxel** | How finely the cloud is kept within 30 voxel sizes of the sensor (1.5 m for 50 mm). It gets coarser further out. Only for when points add up, so greyed out while **Delete old points** is on |
+| **Mounted upside down** | Turns the cloud the right way up |
+| **Hide dirty window points** | Leaves out what was seen through a dirty part of the window |
+| **Delete old points** | On: every turn replaces the one before, so the view is live and things that move leave no trail. Off: points add up as with the NOVA 20 until you clear them |
+
+Changing any of them starts the cloud over. The status shows the motor speed, lost data, how dirty
+the window is, and faults in red: points can keep coming while the sensor reports one, `0x0116` for
+example if its supply voltage is off.
+
+- **Keep it still while it scans.** Its position is not tracked, so what it sees turns and shifts along with
+  it, and without **Delete old points** it smears.
+- **Laser rays**, **Impact spots** and **Sensor view** are only there for the NOVA 20, and **Delete old points** only for the
+  SR18: the NOVA 20 makes no turns that could replace each other.
+
+The work is done by `sr18/bridge.cpp`, which `run.sh` builds the first time. That takes `cmake` and `g++`,
+and downloads Benewake's own SDK 2.1.7 from the repository above into `sr18/sdk/`. The SDK is theirs and is not
+part of this repository. Without all this the viewer still works with the NOVA 20. The helper asks the
+sensor only to start, to restart and for its angle file, and changes nothing stored on it. What the SDK
+logs ends up in `sr18.log` in the viewer's data folder, `~/.local/share/godot/app_userdata/`.
+
+### With the NOVA 20
 
 In the viewer, pick the port in the top-left panel (the scanner shows up as an
 **Espressif USB JTAG** device), and press **Connect**. Streaming starts by itself, and stops
@@ -332,12 +366,12 @@ The three buttons under **Render as** pick how the cloud is drawn, and the one i
 | Render mode | What it draws |
 |---|---|
 | **Dots** | One screen-space point per sample. Fastest, and the easiest way to judge coverage |
-| **Voxels** | A cube per sample, the size of the firmware's dedup grid: 25 mm near the scanner, larger further away. Reads as solid geometry |
+| **Voxels** | A cube per sample, the size of the firmware's dedup grid: 25 mm near the scanner, larger further away. Reads as solid geometry. For live SR18 turns, a cube grows with its distance instead, 9 mm wide for each metre, so that neighbours in a row do not overlap. The **Voxel size** slider draws every cube 0.2 to 5 times that size |
 | **Surface** | One connected, shaded surface that grows as you scan. Noise is averaged out, holes up to about 25 cm across are closed, and larger places that were never scanned stay open. Flat areas are merged into large triangles, and detail stays where the shape needs it. **Net on surface** draws the triangles' outlines over it, which makes the shape easier to read |
 
-The window shows the scan twice. The **main view** fills it, and watches the scan from behind and
+The window can show the scan twice. The **main view** fills it, and watches the scan from behind and
 above the scanner, following what is being scanned and staying inside the walls found so far. Drag
-or use the arrow keys to turn it, right-drag or WASD to slide it, and the wheel to zoom. On a touch
+or use the arrow keys to turn it (**Q** and **E** also turn it left and right), right-drag or WASD to slide it, and the wheel to zoom. On a touch
 screen one finger turns, two slide and pinch to zoom. As soon as you move it, the camera stops
 following the scan and only does what you tell it; tick **Camera animation** to have it follow again. It also shows where the scanner
 points: a green spot where each of its 20 laser beams lands, the beams themselves as see-through
@@ -349,7 +383,7 @@ beam's footprint does; the rays only in the main view, the one that sees them fr
 **Drawing range** adds three planes that cross at the scanner, with circles to read distances off:
 every 10 cm while all points are within 2 m, every 1 m once any is further. The
 **sensor view** rides on the scanner and looks along its beam, like the device's own sensor view.
-It floats over the main view in a window of its own, a quarter of the screen's area in the top right
+It starts out hidden: tick **Sensor view** in the panel to show it. It floats over the main view in a window of its own, a quarter of the screen's area in the top right
 corner to start with: drag the bar at its top to move it, and pull any edge or corner to resize it.
 It keeps to the corner it was left in when the window is resized or goes full screen. The wheel
 zooms either view,
@@ -361,9 +395,10 @@ The buttons under **Colour by** pick the scale, and the one in use stays lit as 
 |---|---|
 | **Height** | Blue at the floor to red at the top. Furniture stands out from the floor and walls |
 | **Distance** | Sixteen steps from red at the closest point to blue at the furthest one so far, each wider than the one before, with a faint line every 50 cm. Measured when the point was captured |
-| **Surface** | Which way it faces: floors white, ceilings grey, walls coloured by direction |
+| **Surface** | Which way it faces: floors grey, ceilings darker grey, walls coloured by direction |
 | **Reflectivity** | Dark purple to bright yellow. The fading of the signal with distance is measured from the scan and taken out |
 | **Coverage** | Red where there are few points, or where a hole was closed without any, to green after about three passes |
+| **None** | No colours. The surface goes black and shows only its net, even with **Net on surface** off. Dots and voxels are plain grey |
 
 The scales stretch to fit what has been scanned; the strip under the list shows what the colours
 mean. The device has its own versions of distance, surface and reflectivity.
@@ -378,6 +413,9 @@ cd godot
 ./godot --headless --path src -s tests/test_aim.gd
 ./godot --headless --path src -s tests/test_range.gd
 ./godot --headless --path src -s tests/test_camera.gd
+./godot --headless --path src -s tests/test_sensor_window.gd
+./godot --headless --path src -s tests/test_sensors.gd
+../sr18/build/test_turn    # the SR18 helper's own, built along with it
 ```
 
 Godot has no serial API, and its `FileAccess` refuses to open a character device, so
@@ -395,6 +433,10 @@ everything from the type byte to the end of the payload.
 | `0x02` | POINTS | Timestamp, index of the first point, count, then 8 bytes per point: `i16` x/y/z in mm, a normal packed into one byte, and reflectivity |
 | `0x03` | POSE | Timestamp, LiDAR position, its forward and up axes, scan rate, status flags |
 | `0x04` | CLEAR | Sent when the cloud is wiped, so the viewer drops its copy |
+| `0x05` | FAR POINTS | SR18 only. As POINTS, with a byte before the points for the size of a coordinate step in mm |
+| `0x06` | STATE | SR18 only. Motor speed, lost data, dirty window, points per turn, and the current fault |
+| `0x07` | TEXT | SR18 only. A message for the status, and whether the helper is giving up |
+| `0x08` | TURN | SR18 only, a piece of a whole turn with its surface, ready to be drawn. Its crc is 0 and not checked |
 
 The index in POINTS lets the viewer notice points the board deleted before it could send them,
 which it reports as "points missed". The firmware only writes as much as the USB buffer has room

@@ -1,6 +1,6 @@
 # The main view: auto_view.gd picks where to watch the scan from, until the user moves the camera.
 # From then on it only goes where it is told, until animate is switched back on. Left-drag or the
-# arrow keys turn, right or middle drag or WASD slide and the wheel zooms. On a touch screen one
+# arrow keys turn, Q and E turn left and right, right or middle drag or WASD slide and the wheel zooms. On a touch screen one
 # finger turns, two slide and pinch.
 extends Camera3D
 
@@ -30,7 +30,8 @@ func _take_over() -> void:
 
 func _process(delta: float) -> void:
 	# Keys are read by where they are, so WASD is the same block of keys on every layout.
-	_turn(Vector2(_axis(KEY_LEFT, KEY_RIGHT), _axis(KEY_DOWN, KEY_UP)) * KEY_TURN * delta)
+	var around := clampf(_axis(KEY_LEFT, KEY_RIGHT) + _axis(KEY_Q, KEY_E), -1.0, 1.0)
+	_turn(Vector2(around, _axis(KEY_DOWN, KEY_UP)) * KEY_TURN * delta)
 	_slide(Vector2(_axis(KEY_A, KEY_D), _axis(KEY_S, KEY_W)) * KEY_SLIDE * delta)
 	view.update(delta, cloud, sensor.global_position, animate)
 	look_at_from_position(view.eye, view.target, Vector3.UP)

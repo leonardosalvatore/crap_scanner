@@ -1,5 +1,6 @@
 # Decoder for the frames the scanner sends over USB serial. The firmware side is
-# sketches/nova20_cloud/stream.h; the two files have to agree on every offset here.
+# sketches/nova20_cloud/stream.h, and sr18/bridge.cpp for the SR18; the files have to agree on every
+# offset here.
 #
 # Frame: A5 5A | type u8 | len u16 | payload[len] | crc u8, little endian throughout, crc being
 # the XOR of everything from the type byte to the last payload byte. Feeding starts wherever the
@@ -17,6 +18,11 @@ const HELLO := 0x01
 const POINTS := 0x02
 const POSE := 0x03
 const CLEAR := 0x04
+# Only from the SR18
+const FAR_POINTS := 0x05  # as POINTS, in steps of more than a millimetre to reach further
+const STATE := 0x06
+const TEXT := 0x07
+const TURN := 0x08  # a piece of a whole turn. Comes through a pipe, so its crc is not worked out
 
 const POINT_SIZE := 8  # i16 x, i16 y, i16 z, u8 normal, u8 reflectivity
 
@@ -29,9 +35,12 @@ const FLAG_RUNNING := 16
 
 var skipped := 0  # bytes dropped hunting for a frame start
 var bad_crc := 0
+var pipe := false  # fed by a helper on this computer rather than over a cable
 
 var _buf := PackedByteArray()
 var _pos := 0
+var _turn := PackedByteArray()  # the pieces so far
+var _pieces := 0
 
 
 func feed(chunk: PackedByteArray) -> void:
@@ -56,15 +65,17 @@ func next() -> Dictionary:
 			skipped += 1
 			continue
 		var length := _buf.decode_u16(_pos + 3)
-		if length > MAX_PAYLOAD:
+		var whole_turn := pipe and _buf[_pos + 2] == TURN
+		if length > MAX_PAYLOAD and not whole_turn:
 			_pos += 1
 			skipped += 1
 			continue
 		if left < HEADER + length + 1:
 			return {}
 		var crc := 0
-		for i in range(_pos + 2, _pos + HEADER + length):
-			crc ^= _buf[i]
+		if not whole_turn:
+			for i in range(_pos + 2, _pos + HEADER + length):
+				crc ^= _buf[i]
 		if crc != _buf[_pos + HEADER + length]:
 			_pos += 1
 			bad_crc += 1
@@ -97,8 +108,33 @@ func _decode(type: int, b: PackedByteArray) -> Dictionary:
 				"t_ms": b.decode_u32(0),
 				"first": b.decode_u32(4),
 				"count": b.decode_u16(8),
+				"unit_mm": 1,
 				"data": b.slice(10),
 			}
+		FAR_POINTS:
+			return {
+				"type": POINTS,
+				"t_ms": b.decode_u32(0),
+				"first": b.decode_u32(4),
+				"count": b.decode_u16(8),
+				"unit_mm": b[10],
+				"data": b.slice(11),
+			}
+		STATE:
+			return {
+				"type": STATE,
+				"t_ms": b.decode_u32(0),
+				"rpm": b.decode_u16(4),
+				"lost": b.decode_u16(6) / 100.0,  # percent of the packets
+				"dirty": b[8],  # percent of the points seen through a dirty window
+				"own_angles": b[9] != 0,
+				"hits": b.decode_u32(10),  # points in the last turn
+				"level": b[14],  # of the fault: 1 warning, 2 shut down, 3 standby
+				"fault": b.decode_u16(15),  # 0 for none
+				"fault_name": b.slice(17).get_string_from_utf8(),
+			}
+		TEXT:
+			return {"type": TEXT, "error": b[0] != 0, "text": b.slice(1).get_string_from_utf8()}
 		POSE:
 			return {
 				"type": POSE,
@@ -111,7 +147,47 @@ func _decode(type: int, b: PackedByteArray) -> Dictionary:
 			}
 		CLEAR:
 			return {"type": CLEAR, "t_ms": b.decode_u32(0)}
+		TURN:
+			if not pipe:
+				return {"type": type}
+			if b.decode_u16(0) == 0:
+				_turn.clear()
+				_pieces = 0
+			_turn.append_array(b.slice(4))
+			_pieces += 1
+			if _pieces == b.decode_u16(2):
+				return turn_of(_turn)
+			return {"type": 0}  # to be continued
 	return {"type": type}
+
+
+# A whole turn of the SR18 in the arrays that Godot draws from, as send_turn in sr18/bridge.cpp lays
+# them out. Everything is copied as it is, so that ten thousand points take no longer than one.
+static func turn_of(b: PackedByteArray) -> Dictionary:
+	var n := b.decode_u32(0)
+	var corners := b.decode_u32(4)
+	var ends := b.decode_u32(8)
+	if b.size() != 20 + n * 125 + (corners + ends) * 4:
+		return {"type": 0}
+	var at := [20]
+	var next := func(bytes: int) -> PackedByteArray:
+		at[0] += bytes
+		return b.slice(at[0] - bytes, at[0])
+	return {
+		"type": TURN,
+		"count": n,
+		"nearest": b.decode_float(12),
+		"furthest": b.decode_float(16),
+		"pos": next.call(n * 12).to_vector3_array(),
+		"nrm": next.call(n * 12).to_vector3_array(),
+		"range": next.call(n * 4).to_float32_array(),
+		"uv": next.call(n * 8).to_vector2_array(),
+		"uv2": next.call(n * 8).to_vector2_array(),
+		"instances": next.call(n * 80).to_float32_array(),
+		"triangles": next.call(corners * 4).to_int32_array(),
+		"lines": next.call(ends * 4).to_int32_array(),
+		"refl": next.call(n),
+	}
 
 
 static func _unit(b: PackedByteArray, at: int) -> Vector3:

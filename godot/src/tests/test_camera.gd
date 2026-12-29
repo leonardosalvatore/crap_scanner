@@ -35,6 +35,15 @@ func move(by: Vector2) -> void:
 	cam._unhandled_input(e)
 
 
+func press(key: Key, pressed: bool) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = key
+	e.keycode = key
+	e.pressed = pressed
+	Input.parse_input_event(e)
+	Input.flush_buffered_events()
+
+
 func touch(index: int, at: Vector2, pressed: bool) -> void:
 	var e := InputEventScreenTouch.new()
 	e.index = index
@@ -103,6 +112,16 @@ func _run() -> void:
 	took_over("the wheel")
 	cam._turn(Vector2(1, 0))
 	took_over("an arrow key")
+	for key: Key in [KEY_Q, KEY_E]:
+		var before: Vector3 = cam.view.eye - cam.view.target
+		press(key, true)
+		await frames(5)
+		press(key, false)
+		var after: Vector3 = cam.view.eye - cam.view.target
+		var turned := Vector2(before.x, before.z).angle_to(Vector2(after.x, after.z))
+		check(turned > 0.0 if key == KEY_Q else turned < 0.0, "%s turns the camera %s: %.4f" % [
+			OS.get_keycode_string(key), "left" if key == KEY_Q else "right", turned])
+		took_over("  which")
 
 	touch(0, Vector2(100, 100), true)
 	touch(1, Vector2(200, 100), true)

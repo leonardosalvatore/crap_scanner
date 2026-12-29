@@ -8,6 +8,10 @@ uniform float hi = 1.0;
 uniform float refl_per_octave = 0.0;
 
 const float CONTOUR_M = 0.5;
+// Greys, for linear light
+const float FLOOR_GREY = 0.25;
+const float CEILING_GREY = 0.12;
+const float PLAIN_GREY = 0.35;  // dots, voxels and the net without colours
 
 vec3 hsv(float h, float s, float v) {
 	vec3 k = abs(fract(vec3(h) + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
@@ -17,8 +21,14 @@ vec3 hsv(float h, float s, float v) {
 // range is the distance at capture in metres, refl the signal (0..255), coverage in passes.
 vec3 colour_of(float height, float range, float refl, float coverage, vec3 n) {
 	if (mode == SURFACE) {
-		float value = n.y < 0.0 ? 1.0 + 0.5 * n.y : 1.0;
-		return hsv(fract(atan(-n.z, n.x) / TAU + 1.0), clamp((length(n.xz) - 0.15) * 1.5, 0.0, 1.0), value);
+		// The more upright, the more colour. What lies flat has none and is grey.
+		float upright = clamp((length(n.xz) - 0.15) * 1.5, 0.0, 1.0);
+		float wall = n.y < 0.0 ? 1.0 + 0.5 * n.y : 1.0;
+		float value = mix(n.y < 0.0 ? CEILING_GREY : FLOOR_GREY, wall, upright);
+		return hsv(fract(atan(-n.z, n.x) / TAU + 1.0), upright, value);
+	}
+	if (mode == NONE) {
+		return vec3(PLAIN_GREY);
 	}
 	float x = height;
 	if (mode == DISTANCE) {

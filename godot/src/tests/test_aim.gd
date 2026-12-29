@@ -55,7 +55,7 @@ func _run() -> void:
 	m._on_clear_pressed()
 	aim._process(0.0)
 	var length: float = aim.lengths[0]
-	ok = absf(length - aim.BEAM_M) < 0.01 and ok
+	ok = absf(length - aim.reach) < 0.01 and ok
 	print("        after clear %.2f m" % length)
 	# Nothing is known any more, so no beam lands anywhere and no spot is drawn.
 	ok = _check_spots("after clear", aim, 0) and ok and aim._spots.multimesh.visible_instance_count == 0
@@ -69,8 +69,8 @@ func _run() -> void:
 # transforms themselves cannot be read back from the dummy renderer this test runs on.
 func _check_spots(what: String, aim, need: int) -> bool:
 	var shown: int = aim._spots.multimesh.visible_instance_count
-	var good: bool = shown >= need and shown <= aim.BEAMS
-	print("  %s  %s: %d of %d spots drawn" % ["ok  " if good else "FAIL", what, shown, aim.BEAMS])
+	var good: bool = shown >= need and shown <= aim.beams
+	print("  %s  %s: %d of %d spots drawn" % ["ok  " if good else "FAIL", what, shown, aim.beams])
 	return good
 
 
@@ -78,7 +78,7 @@ func _check_spots(what: String, aim, need: int) -> bool:
 func _check_spot_place(aim) -> bool:
 	var ok := true
 	for length: float in [0.1, 1.0, 2.5, 8.0]:
-		for i in aim.BEAMS:
+		for i in aim.beams:
 			var t: Transform3D = aim._spot(i, length)
 			var dir: Vector3 = (aim._turn(i) * Vector3.FORWARD).normalized()
 			var r: float = t.basis.get_scale().x
@@ -93,7 +93,7 @@ func _check_spot_place(aim) -> bool:
 func _check_rays(aim) -> bool:
 	var ok := true
 	for length: float in [0.1, 2.5, 8.0]:
-		for i in aim.BEAMS:
+		for i in aim.beams:
 			var t: Transform3D = aim._ray(i, length)
 			var dir: Vector3 = (aim._turn(i) * Vector3.FORWARD).normalized()
 			ok = ok and t.origin.distance_to(dir * length / 2) < 1e-5
@@ -112,12 +112,12 @@ func _check_rays(aim) -> bool:
 func _check(what: String, aim, sim, need: int) -> bool:
 	var good := 0
 	var worst := 0.0
-	for i in aim.BEAMS:
+	for i in aim.beams:
 		var dir: Vector3 = (aim._fan.global_basis * aim._turn(i) * Vector3.FORWARD).normalized()
 		var length: float = aim.lengths[i]
 		var off := absf(length - sim.cast(dir))
 		worst = maxf(worst, off)
 		good += int(off < NEAR_ENOUGH)
 	print("  %s  %s: %d of %d beams end on the surface, worst %.3f m off" % [
-		"ok  " if good >= need else "FAIL", what, good, aim.BEAMS, worst])
+		"ok  " if good >= need else "FAIL", what, good, aim.beams, worst])
 	return good >= need

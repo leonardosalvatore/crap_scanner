@@ -7,6 +7,7 @@ extends Node3D
 const SLICE := 1000  # points added between looks at the queue
 const LIVE_MS := 200  # how often changed chunks are redrawn while keeping up with the scanner
 const BACKLOG_MS := 1500  # ... and while working through a backlog, where redrawing costs more
+const TURN := Vector3i.MIN  # and this one for a whole turn, see show_turn
 const PATCHES := Vector3i.MAX  # stands in for a chunk key: the patches are one mesh for everything
 
 const SHADER := preload("res://scripts/surface.gdshader")
@@ -29,6 +30,7 @@ var _meshes := {}  # chunk key -> MeshInstance3D
 var _mat := ShaderMaterial.new()
 var _net_mat := ShaderMaterial.new()
 var _net := true
+var _net_only := false  # without colours there is nothing but the net to see
 
 
 # Before _ready, so that cloud.gd can set the colours up first.
@@ -112,8 +114,18 @@ func materials() -> Array[ShaderMaterial]:
 func show_net(on: bool) -> void:
 	_net = on
 	_mat.set_shader_parameter("brightness", DIMMED if on else 1.0)
+	_update_net()
+
+
+# Shows the net even if it is switched off.
+func show_net_only(on: bool) -> void:
+	_net_only = on
+	_update_net()
+
+
+func _update_net() -> void:
 	for m: Node in _meshes.values():
-		m.get_child(0).visible = on
+		m.get_child(0).visible = _net or _net_only
 
 
 func _process(_delta: float) -> void:
@@ -125,29 +137,40 @@ func _process(_delta: float) -> void:
 	for r in ready:
 		if r[0] != epoch:
 			continue
-		var node: MeshInstance3D = _meshes.get(r[1])
 		if r[2].is_empty():
-			if node != null:
-				node.mesh = null
-				node.get_child(0).mesh = null
-			continue
-		if node == null:
-			node = MeshInstance3D.new()
-			node.material_override = _mat
-			var lines := MeshInstance3D.new()
-			lines.material_override = _net_mat
-			lines.visible = _net
-			node.add_child(lines)
-			add_child(node)
-			_meshes[r[1]] = node
-		var mesh := ArrayMesh.new()
-		var arrays: Array = r[2][0]
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		node.mesh = mesh
-		arrays[Mesh.ARRAY_INDEX] = r[2][1]
-		var net := ArrayMesh.new()
-		net.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
-		node.get_child(0).mesh = net
+			_draw(r[1], [], PackedInt32Array())
+		else:
+			_draw(r[1], r[2][0], r[2][1])
+
+
+# A surface that arrives complete and takes the place of the one before. The grid has no part in it.
+func show_turn(arrays: Array, lines: PackedInt32Array) -> void:
+	_draw(TURN, arrays if not arrays[Mesh.ARRAY_INDEX].is_empty() else [], lines)
+
+
+func _draw(key: Vector3i, arrays: Array, lines: PackedInt32Array) -> void:
+	var node: MeshInstance3D = _meshes.get(key)
+	if arrays.is_empty():
+		if node != null:
+			node.mesh = null
+			node.get_child(0).mesh = null
+		return
+	if node == null:
+		node = MeshInstance3D.new()
+		node.material_override = _mat
+		var child := MeshInstance3D.new()
+		child.material_override = _net_mat
+		child.visible = _net or _net_only
+		node.add_child(child)
+		add_child(node)
+		_meshes[key] = node
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	node.mesh = mesh
+	arrays[Mesh.ARRAY_INDEX] = lines
+	var net := ArrayMesh.new()
+	net.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	node.get_child(0).mesh = net
 
 
 func _work() -> void:

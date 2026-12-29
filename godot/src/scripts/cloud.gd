@@ -10,8 +10,9 @@ extends MultiMeshInstance3D
 const MAX_POINTS := 400000
 
 enum Render { DOTS, VOXELS, SURFACE }
-enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE }  # as in palette.gdshaderinc
+enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE, NONE }  # as in palette.gdshaderinc
 
+const FLOATS := 20  # per instance in a MultiMesh: 12 of the transform, 4 of the colour, 4 of ours
 const FIT_MS := 1000  # how often the colour scales are fitted to the scan
 const FIT_SAMPLES := 2000
 const FIT_EASE_S := 0.7
@@ -22,6 +23,7 @@ const PASS_POINTS := 4  # a patch two voxels wide holds about this many after on
 var render_mode := Render.SURFACE
 var colour_mode := Colour.HEIGHT
 var count := 0
+var turns := 0  # whole turns shown since the last clear, each in place of the one before. See show_turn
 var dropped := 0  # points the scanner deleted before it managed to send them
 
 var _voxel_m := 0.05  # the smallest voxel; they grow with distance, see NovaProtocol.voxel_at
@@ -42,25 +44,16 @@ var _fit_count := -1
 var _dots_mat := ShaderMaterial.new()
 var _voxels_mat := ShaderMaterial.new()
 var _mm: MultiMesh
+var _turn_mm: MultiMesh  # as _mm, for whole turns
 var _surface := preload("res://scripts/surface.gd").new()
 var _surfaced := 0  # points handed to the surface so far. Hidden or not: the beams end on it
 
 
 func _ready() -> void:
-	_mm = MultiMesh.new()
-	_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_mm.use_colors = true
-	_mm.use_custom_data = true
-	_mm.instance_count = MAX_POINTS
-	_mm.visible_instance_count = 0
-	# A fixed, generous bound: recomputing it from 400k instances every frame would cost more
-	# than drawing them.
-	_mm.custom_aabb = AABB(Vector3(-64, -64, -64), Vector3(128, 128, 128))
+	_mm = _new_multimesh(MAX_POINTS)
+	_turn_mm = _new_multimesh(0)
 	multimesh = _mm
-	_pos.resize(MAX_POINTS)
-	_nrm.resize(MAX_POINTS)
-	_range.resize(MAX_POINTS)
-	_refl.resize(MAX_POINTS)
+	_make_room()
 	add_child(_surface)
 	_surface.reset(voxel_size())
 	_dots_mat.shader = preload("res://scripts/dots.gdshader")
@@ -69,7 +62,29 @@ func _ready() -> void:
 	_apply_render_mode()
 
 
+static func _new_multimesh(room: int) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	mm.instance_count = room
+	mm.visible_instance_count = 0
+	# A fixed, generous bound: recomputing it from 400k instances every frame would cost more
+	# than drawing them.
+	mm.custom_aabb = AABB(Vector3(-64, -64, -64), Vector3(128, 128, 128))
+	return mm
+
+
+func _make_room() -> void:
+	_pos.resize(MAX_POINTS)
+	_nrm.resize(MAX_POINTS)
+	_range.resize(MAX_POINTS)
+	_refl.resize(MAX_POINTS)
+
+
 func configure(voxel_mm: int, near_mm := 0, levels := 1) -> void:
+	if turns > 0:
+		clear()
 	if voxel_mm > 0:
 		_voxel_m = voxel_mm * 0.001
 		_near_m = near_mm * 0.001
@@ -83,11 +98,16 @@ func configure(voxel_mm: int, near_mm := 0, levels := 1) -> void:
 
 
 func clear() -> void:
+	if turns > 0:
+		turns = 0
+		multimesh = _mm
+		_make_room()
 	count = 0
 	dropped = 0
 	_patches.clear()
 	_reset_scales()
 	_mm.visible_instance_count = 0
+	_turn_mm.visible_instance_count = 0
 	_surface.reset(voxel_size())
 	_surfaced = 0
 
@@ -99,13 +119,13 @@ func is_full() -> bool:
 # One POINTS frame. sensor_pos is where the LiDAR was, in Godot metres, used for the distance
 # colouring: the firmware recolours the whole cloud as the sensor moves, which is far too much
 # work per frame here, so each point keeps the range it was captured at.
-func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3) -> void:
+func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3, unit_mm := 1) -> void:
 	for i in n:
 		if count >= MAX_POINTS:
 			break
 		var at := i * NovaProtocol.POINT_SIZE
 		var p := NovaProtocol.to_godot(
-			Vector3(data.decode_s16(at), data.decode_s16(at + 2), data.decode_s16(at + 4))
+			Vector3(data.decode_s16(at), data.decode_s16(at + 2), data.decode_s16(at + 4)) * unit_mm
 		)
 		var nb := data[at + 6]
 		var rf := data[at + 7]
@@ -126,6 +146,44 @@ func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3) -> void:
 	_feed_surface()
 
 
+# A whole turn of the sensor, see NovaProtocol.turn_of. It is all there is to see until the next one.
+func show_turn(turn: Dictionary) -> void:
+	if turns == 0:
+		clear()
+		multimesh = _turn_mm
+	turns += 1
+	count = turn["count"]
+	_pos = turn["pos"]
+	_nrm = turn["nrm"]
+	_range = turn["range"]
+	_refl = turn["refl"]
+	if count > 0:
+		_nearest = turn["nearest"]
+		_furthest = turn["furthest"]
+		_scales[Colour.DISTANCE] = Vector2(_nearest, maxf(_furthest, _nearest + MIN_DISTANCE_SPAN))
+	var buffer: PackedFloat32Array = turn["instances"]
+	if count > _turn_mm.instance_count:
+		_turn_mm.instance_count = count + count / 8  # some to spare, as no two turns are the same
+	buffer.resize(_turn_mm.instance_count * FLOATS)
+	if not buffer.is_empty():
+		_turn_mm.buffer = buffer
+	_turn_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
+	if render_mode == Render.SURFACE:
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = _pos
+		arrays[Mesh.ARRAY_NORMAL] = _nrm
+		arrays[Mesh.ARRAY_TEX_UV] = turn["uv"]
+		arrays[Mesh.ARRAY_TEX_UV2] = turn["uv2"]
+		arrays[Mesh.ARRAY_INDEX] = turn["triangles"]
+		_surface.show_turn(arrays, turn["lines"])
+
+
+# Draws every voxel this many times its size, whatever that is at its distance.
+func set_voxel_factor(factor: float) -> void:
+	_voxels_mat.set_shader_parameter("grow", factor)
+
+
 func set_render_mode(mode: Render) -> void:
 	if mode == render_mode:
 		return
@@ -141,6 +199,7 @@ func set_colour_mode(mode: Colour) -> void:
 	if mode == colour_mode:
 		return
 	colour_mode = mode
+	_surface.show_net_only(mode == Colour.NONE)
 	_update_colour()
 
 
@@ -176,6 +235,7 @@ func _reset_scales() -> void:
 		Colour.SURFACE: Vector2(0, 1),
 		Colour.REFLECTIVITY: Vector2(0, 255),
 		Colour.COVERAGE: Vector2(0, FULL_PASSES),
+		Colour.NONE: Vector2(0, 1),
 	}
 	_shown = _scales.duplicate()
 	_nearest = INF
@@ -260,7 +320,9 @@ func legend() -> PackedStringArray:
 			return ["dark", "bright"]
 		Colour.COVERAGE:
 			return ["scan again", "done"]
-	return ["white floor, grey ceiling, walls by direction"]
+		Colour.NONE:
+			return ["no colours: the surface shows only its net"]
+	return ["grey floor, darker ceiling, walls by direction"]
 
 
 func _point_size(i: int) -> float:
@@ -313,13 +375,15 @@ func is_building() -> bool:
 
 func _apply_render_mode() -> void:
 	_surface.visible = render_mode == Render.SURFACE
-	_mm.visible_instance_count = 0 if render_mode == Render.SURFACE else count
+	multimesh.visible_instance_count = 0 if render_mode == Render.SURFACE else count
 	if render_mode == Render.DOTS:
 		# PointMesh draws one screen-space point per instance, sized in pixels.
 		_mm.mesh = PointMesh.new()
+		_turn_mm.mesh = _mm.mesh
 		material_override = _dots_mat
 	elif render_mode == Render.VOXELS:
 		var box := BoxMesh.new()
 		box.size = Vector3.ONE
 		_mm.mesh = box
+		_turn_mm.mesh = box
 		material_override = _voxels_mat

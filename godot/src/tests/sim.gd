@@ -130,3 +130,14 @@ func scan(scans: int, yaw_from := -PI, yaw_to := PI, sweeps_per_scan := 0.045) -
 			pos.append(p)
 			nrm.append(NovaProtocol.decode_normal(encode(n)))
 			refl.append(120 + rng.randi() % 20)
+
+
+# How far each of an SR18's beams gets in one turn, channel by channel, as sr18/bridge.cpp reads it.
+func ranges_around(up_deg: Array[float], right_deg: Array[float], columns: int) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for ch in up_deg.size():
+		var el := deg_to_rad(up_deg[ch])
+		for col in columns:
+			var az := deg_to_rad(col * 360.0 / columns + right_deg[ch])
+			out.append(cast(Vector3(sin(az) * cos(el), sin(el), -cos(az) * cos(el))))
+	return out

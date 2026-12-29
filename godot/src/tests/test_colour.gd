@@ -63,9 +63,18 @@ func _run() -> void:
 	cloud.add_points(further, 1, Vector3.ZERO)
 	scale = cloud._scales[cloud.Colour.DISTANCE]
 	check(absf(scale.x - near) < 0.001 and absf(scale.y - 9) < 0.001, "and its far end follows a point further out")
-	for mode in 5:
+	for mode in cloud.Colour.values():
 		cloud.set_colour_mode(mode)
 		print("  legend: ", cloud.legend())
+	while cloud._surface.is_busy():
+		await process_frame
+	var net: Node = cloud._surface._meshes.values()[0].get_child(0)
+	cloud.show_net(false)
+	check(net.visible, "without colours the net shows even when it is switched off")
+	cloud.set_colour_mode(cloud.Colour.HEIGHT)
+	check(not net.visible, "and with colours it is off again")
+	cloud.show_net(true)
+	check(net.visible, "until it is switched on")
 
 	# A wall scanned once, twice, ... with one point per voxel each time.
 	for size: float in [0.025, 0.05, 0.1, 0.2]:

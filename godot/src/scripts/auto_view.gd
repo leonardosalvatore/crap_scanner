@@ -20,6 +20,7 @@ const HIGHEST_DEG := 75.0
 const NEAREST_M := 0.3
 const FURTHEST_M := 60.0
 const SECTORS := 24
+const TURNS_BETWEEN := 10
 const WALL_SHARE := 0.75  # how much of the way to a wall or ceiling the camera may go
 const MAX_SAMPLES := 1000  # per frame, for when a large cloud is already there
 
@@ -27,6 +28,7 @@ var eye := Vector3(0, 1, 2)
 var target := Vector3.ZERO
 
 var _seen := 0
+var _turn := 0  # the last of the cloud's whole turns looked at
 var _focus := Vector3.ZERO
 var _spread := 1.0
 var _walls := PackedFloat32Array()
@@ -110,13 +112,21 @@ static func _sector(h: Vector2) -> int:
 
 func _learn(cloud: Node, sensor: Vector3) -> void:
 	var count: int = cloud.count
+	# Whole turns replace each other and show much the same, so a look now and then will do.
+	if cloud.turns > 0:
+		if cloud.turns < _turn:
+			_forget()
+		elif _seen > 0 and cloud.turns - _turn < TURNS_BETWEEN:
+			return
+		_turn = cloud.turns
+		_seen = 0
 	if count < _seen:
 		_forget()
 	var step := maxi(1, ceili((count - _seen) / float(MAX_SAMPLES)))
 	for i in range(_seen, count, step):
 		var p: Vector3 = cloud.point(i)
 		var n: Vector3 = cloud.normal(i)
-		if i == 0:
+		if i == 0 and cloud.turns <= 1:
 			_focus = p
 		_focus = _focus.lerp(p, 1.0 / minf(i / step + 1.0, FOCUS_POINTS))
 		_spread = lerpf(_spread, p.distance_to(_focus), 1.0 / FOCUS_POINTS)

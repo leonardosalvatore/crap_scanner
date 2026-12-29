@@ -10,6 +10,7 @@ const FINE_UP_TO_M := 2.0  # the furthest point has to be within this for the fi
 const MIN_RADIUS_M := 1.0
 const SEGMENTS := 128  # per circle
 const MAJOR := 5  # every so many circles one is brighter
+const LABELS := 15  # up to this many circles 1 m apart are all labelled
 const LAYER := 2  # not in the sensor view, which would look along the planes from their middle
 const LINE_ALPHA := 0.3
 const MAJOR_ALPHA := 0.75
@@ -83,9 +84,9 @@ func _draw() -> void:
 	for old in _labels.get_children():
 		_labels.remove_child(old)
 		old.queue_free()
-	# Along the lines where the planes meet. The fine circles are too close together to label each.
+	# Along the lines where the planes meet. Neither the fine circles nor a great many get one each.
 	for i in range(1, circles + 1):
-		if step == COARSE_M or i % MAJOR == 0:
+		if (step == COARSE_M and circles <= LABELS) or i % MAJOR == 0:
 			for along: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.FORWARD]:
 				_labels.add_child(_label(along * step * i, step * i))
 

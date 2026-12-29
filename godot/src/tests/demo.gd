@@ -1,5 +1,7 @@
 # Plays a simulated scan into the real viewer and leaves it open to explore, no scanner needed.
-# ./run.sh --sim      Clear plays it again.
+# ./run.sh --sim         Clear plays it again.
+# ./run.sh --sim sr18    the same hall seen by an SR18, live: a ball goes round it. Runs through the
+#                        real helper, which adds the noise and the ball.
 extends SceneTree
 
 const SECONDS := 30.0  # the whole scan, sped up from three minutes. A full turn takes 5 s of it
@@ -15,11 +17,14 @@ func _run() -> void:
 	var m = load("res://scenes/main.tscn").instantiate()
 	root.add_child(m)
 	await process_frame
+	if OS.get_cmdline_user_args().has("sr18"):
+		await _run_sr18(m)
+		return
 	m.get_node("%Aim").fan_upright = true  # as the simulated one is
 	var sim = load("res://tests/sim.gd").new()
 	sim.room = ROOM
 	sim.objects = scenery()
-	sim.max_range = m.get_node("%Aim").BEAM_M  # red beams are the ones that got no answer
+	sim.max_range = m.get_node("%Aim").reach  # red beams are the ones that got no answer
 	m.cloud.configure(sim.VOXEL_MM, sim.NEAR_MM, sim.LEVELS)
 	# Working out the scan takes a while, so do it aside and keep the window responsive.
 	root.title = "Simulated scan (preparing...)"
@@ -49,6 +54,35 @@ func _run() -> void:
 		print("scan complete: %d points" % m.cloud.count)
 		while m.cloud.count > 0:
 			await process_frame
+
+
+func _run_sr18(m: Node) -> void:
+	m.select_sensor(Sensors.SR18)
+	root.title = "Simulated SR18 (preparing...)"
+	var file := await write_ranges(self)
+	root.title = "Simulated SR18"
+	m._proto.pipe = true
+	var err: String = m._port.launch(["--sim", file])
+	if err:
+		print(err)
+	m._start()
+	m._update_buttons()
+
+
+# The hall as the helper wants it. Worked out aside, to keep the window responsive.
+static func write_ranges(tree: SceneTree) -> String:
+	var sim = load("res://tests/sim.gd").new()
+	sim.room = ROOM
+	sim.objects = scenery()
+	var worker := Thread.new()
+	worker.start(sim.ranges_around.bind(Sensors.SR18_UP, Sensors.SR18_RIGHT, 600))
+	while worker.is_alive():
+		await tree.process_frame
+	var path := OS.get_user_data_dir().path_join("simulated_sr18.bin")
+	var out := FileAccess.open(path, FileAccess.WRITE)
+	out.store_buffer(worker.wait_to_finish().to_byte_array())
+	out.close()
+	return path
 
 
 # Things all around the scanner, from 1 m away to well past what it can reach. The floor is at -1.2.
