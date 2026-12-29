@@ -362,7 +362,7 @@ In the viewer, pick the port in the top-left panel (the scanner shows up as an
 when you disconnect. The panel shows the point count, the arrival rate, the scanner's state, and the mouse and keyboard controls.
 
 **Recording** keeps what the sensor sends, to look at again without it. It works with both sensors.
-Pick one of the five slots and press **Rec** while the sensor is streaming, then **Stop**. **Play**
+Pick one of the five slots and press **Rec**, then **Stop**. **Rec** connects to the sensor if need be. **Play**
 shows it again at the speed it was made, disconnecting the sensor first. Faded slots are empty.
 
 - **Rec** replaces what is in the slot, without asking. What is already on screen is not included.

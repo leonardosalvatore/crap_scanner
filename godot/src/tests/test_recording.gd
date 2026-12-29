@@ -268,6 +268,35 @@ func _sr18() -> void:
 	check(await wait_for(func(): return not m._player.is_playing()) and m._sensor == Sensors.NOVA20
 		and m.cloud.count == 200, "and the first slot still plays")
 
+	# Rec over a slot that was just played, which had disconnected the sensor
+	m.select_sensor(Sensors.SR18)
+	m._port.launch(["--sim", file])
+	m._begin()
+	check(await wait_for(func(): return m.cloud.turns >= 1), "live again")
+	press("%PlayButton")
+	check(not m._port.is_open() and m._sensor == Sensors.NOVA20, "Play disconnects")
+	check(await wait_for(func(): return not m._player.is_playing()), "and ends")
+	m._ports.clear()
+	press("%RecButton")
+	check(await wait_for(func(): return m._recorder.is_recording() and m.cloud.turns >= 3), "Rec connects again by itself")
+	press("%StopButton")
+	check(m._sensor == Sensors.SR18 and m._port.is_open() and m._recording_error == "", "to the SR18, which stays connected")
+	check(m._streaming, "and streaming")
+	for i in 2:
+		press("%RecButton")
+		check(m._recorder.is_recording(), "Rec goes over it again at once")
+		await create_timer(0.6).timeout
+		press("%StopButton")
+	info = Recording.info(DIR.path_join("1"))
+	check(info["sensor"] == "sr18" and info["bytes"] > 2000000, "and the slot is recorded over")
+	press("%PlayButton")
+	press("%StopButton")
+	press("%RecButton")
+	press("%StopButton")
+	check(not m._rec_waiting and not m._recorder.is_recording(), "Stop also ends the waiting")
+	check(not Recording.info(DIR.path_join("1")).is_empty(), "which leaves the slot as it was")
+	m._disconnect()
+
 
 var began_at := 0
 
@@ -280,6 +309,8 @@ func _run() -> void:
 	root.add_child(m)
 	await process_frame
 	check(m.get_node("%LimitList").text == "20 MB" and m.slot_buttons.size() == 5, "five slots of 20 MB")
+	m._ports.clear()  # whatever is plugged into this computer
+	m._update_recording()
 	check(m.get_node("%RecButton").disabled and m.get_node("%PlayButton").disabled and m.get_node("%StopButton").disabled,
 		"with nothing to record or play yet")
 	await _nova20()

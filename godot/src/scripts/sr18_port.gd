@@ -13,6 +13,7 @@ const COMMANDS := "-if00"
 const LOG := "user://sr18.log"  # what the SDK has to say
 const QUIT_MS := 1500  # longest close() waits for the helper to let go
 
+var last_args := []  # what the helper was launched with, for reopen()
 var options := {}  # name -> value, the helper's own names
 
 var _pid := -1
@@ -64,9 +65,16 @@ func open(path: String) -> String:
 
 # Starts the helper with the options added to these.
 func launch(args: Array) -> String:
+	last_args = args.duplicate()
 	for name: String in options:
 		args.append_array(["--" + name, str(options[name])])
 	return start(helper(), args)
+
+
+# Launches the helper as it was the last time.
+func reopen() -> String:
+	close()
+	return launch(last_args.duplicate())
 
 
 # The log goes to a file: a pipe that nobody empties would fill up and stop the helper.

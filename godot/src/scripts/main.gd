@@ -55,6 +55,9 @@ var _slot := 0
 var _limit_mb := Recording.LIMITS_MB[0]
 var _slots: Array[Dictionary] = []  # what each holds, see Recording.info
 var _recording_error := ""
+var _rec_waiting := false  # Rec was pressed, and starts as soon as the sensor streams
+var _live_port = null  # the one that Play disconnected, for Rec to go back to
+var _live_sensor := Sensors.NOVA20
 var _hello_raw := PackedByteArray()  # the last such frames, for a recording to start with
 var _pose_raw := PackedByteArray()
 var _first := 0  # index of the first point of what is being played
@@ -164,6 +167,7 @@ func select_sensor(sensor: int) -> void:
 	if sensor == _sensor:
 		return
 	_disconnect()
+	_live_port = null
 	cloud.clear()
 	_sensor = sensor
 	_port = Sr18Port.new() if sensor == Sensors.SR18 else SerialPort.new()
@@ -264,7 +268,13 @@ func _on_connect_pressed() -> void:
 	if err != "":
 		status.text = "[color=#ff8080]%s[/color]" % err
 		return
+	_begin()
+
+
+# The port has just been opened.
+func _begin() -> void:
 	_stop_playing()
+	_live_port = null
 	_hello_raw = PackedByteArray()
 	_pose_raw = PackedByteArray()
 	_proto = NovaProtocol.new()
@@ -287,8 +297,39 @@ func _slot_dir(slot: int) -> String:
 
 
 func _on_rec_pressed() -> void:
-	if not _streaming or _recorder.is_recording():
+	if _recorder.is_recording() or _player.is_playing():
 		return
+	_recording_error = ""
+	if _streaming:
+		_start_recording()
+		return
+	if not _port.is_open():
+		_recording_error = _go_live()
+	_rec_waiting = _recording_error == ""
+
+
+func _can_go_live() -> bool:
+	return _port.is_open() or _live_port != null or not _ports.is_empty()
+
+
+# Connects to the sensor that Play disconnected, or else to the port that is picked. Returns "" on success.
+func _go_live() -> String:
+	var err := "no sensor to connect to"
+	if _live_port != null:
+		var port = _live_port
+		select_sensor(_live_sensor)
+		_port = port
+		_live_port = port  # for another try, should this one fail
+		err = port.reopen()
+	elif port_list.selected >= 0 and port_list.selected < _ports.size():
+		err = _port.open(_ports[port_list.selected]["path"])
+	if err == "":
+		_begin()
+	return err
+
+
+func _start_recording() -> void:
+	_rec_waiting = false
 	_recording_error = _recorder.start(_slot_dir(_slot), Sensors.ALL[_sensor]["id"], _limit_mb * 1000000,
 		_hello_raw, _pose_raw)
 	_slots[_slot] = Recording.info(_slot_dir(_slot))
@@ -296,10 +337,12 @@ func _on_rec_pressed() -> void:
 
 func _on_stop_pressed() -> void:
 	_stop_recording()
-	_stop_playing()
+	if _player.is_playing():  # or else a connected sensor would be taken for one that is not streaming
+		_stop_playing()
 
 
 func _stop_recording() -> void:
+	_rec_waiting = false
 	if not _recorder.is_recording():
 		return
 	_recorder.stop()
@@ -313,11 +356,15 @@ func _recording_ended() -> void:
 
 # Plays through the same decoder as what comes from a sensor, which has to go for it.
 func _on_play_pressed() -> void:
+	var live = _port if _port.is_open() else _live_port
+	var live_sensor := _sensor if _port.is_open() else _live_sensor
 	_disconnect()
 	_recording_error = ""
 	_slots[_slot] = Recording.info(_slot_dir(_slot))
 	if not _slots[_slot].is_empty():
 		select_sensor(Sensors.find(_slots[_slot]["sensor"]))  # which closes whatever is open
+	_live_port = live
+	_live_sensor = live_sensor
 	if not _player.open(_slot_dir(_slot)):
 		_recording_error = "nothing to play"
 		_update_buttons()
@@ -424,6 +471,8 @@ func _handle_frames() -> void:
 			NovaProtocol.POSE:
 				_pose_raw = _proto.raw
 		_handle(pkt)
+		if _rec_waiting and _streaming:
+			_start_recording()
 
 
 # Unplugging the scanner ends the serial reader. Drop the port when that happens, keeping the cloud.
@@ -556,8 +605,8 @@ func _update_status() -> void:
 func _update_recording() -> void:
 	var recording := _recorder.is_recording()
 	var playing := _player.is_playing()
-	var busy := recording or playing
-	%RecButton.disabled = busy or not _streaming
+	var busy := recording or playing or _rec_waiting
+	%RecButton.disabled = busy or not (_streaming or _can_go_live())
 	%StopButton.disabled = not busy
 	%PlayButton.disabled = busy or _slots[_slot].is_empty()
 	%LimitList.disabled = busy
@@ -571,6 +620,8 @@ func _update_recording() -> void:
 	if recording:
 		var now := _recorder.progress()
 		text += "recording, last %s kept, %.1f MB" % [_clock(now["seconds"]), now["bytes"] / 1e6]
+	elif _rec_waiting:
+		text += "waiting for the sensor"
 	elif playing:
 		text += "playing %s of %s" % [_clock(_player.position), _clock(_player.length)]
 	elif held.is_empty():

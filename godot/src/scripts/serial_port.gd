@@ -22,6 +22,7 @@ const WRITER := 'exec cat > "$0"'
 const DRAIN_MS := 200  # longest close() waits for the last command to reach the port
 
 var path := ""
+var last_path := ""  # what was open last, for reopen()
 
 var _pid := -1
 var _pipe: FileAccess = null
@@ -89,6 +90,7 @@ func open(port_path: String) -> String:
 		OS.kill(reader["pid"])
 		return "could not start the serial writer (sh/cat missing?)"
 	path = port_path
+	last_path = port_path
 	_pid = reader["pid"]
 	_pipe = reader["stdio"]
 	_tx_pid = writer["pid"]
@@ -98,6 +100,11 @@ func open(port_path: String) -> String:
 	_thread = Thread.new()
 	_thread.start(_read_loop)
 	return ""
+
+
+# Opens what was open last.
+func reopen() -> String:
+	return open(last_path)
 
 
 func close() -> void:
