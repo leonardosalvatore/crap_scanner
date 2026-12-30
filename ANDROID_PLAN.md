@@ -39,12 +39,11 @@
    - `bridge.cpp` and Benewake's SDK are a library in the plugin. The SDK's code is unchanged: it is handed pipes that the plugin fills from the USB ports.
    - `sr18_usb_port.gd` has the same methods as `Sr18Port`. `./android.sh --sim sr18` simulates one.
    - `./android.sh --live` connects and prints how it does. **Measured, 12 s per view: 55-58 frames per second, 5 turns per second, no data lost.** The SDK needs about a third of one processor core.
-   - Still to do: nearly every turn makes one frame late, by up to 50 ms. Find out whether decoding or handing it to the graphics chip takes the time, and move what can be moved to a thread.
-   - Still to do: try **Latest turn only** off. Points take 7 ms per 1,000 to add, so they may have to be spread over several frames.
-5. **NOVA 20 live.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
-6. **Touch and layout.** Bigger buttons, and a panel that folds away.
-7. **Everyday use.** The screen stays on while connected, the sensor stops when the app goes to the background, and settings are kept.
-8. **Ten-minute test and README.** Frame time, lost data and heat, with each sensor.
+   - Built, not yet tried on the phone: turns are decoded on a thread (`decoder.gd`), as that was most of the frame that came late with nearly every turn. With **Latest turn only** off, points are added bit by bit, and the surface is only worked out while it is shown.
+5. **NOVA 20 live. Skipped for now.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
+6. **Touch and layout. Built**, not yet tried on the phone. Everything in the panel is at least 40 units high, the panel scrolls from on top of buttons, folds away, and keeps clear of the camera's hole. All in `phone.gd`; the desktop layout is as it was.
+7. **Everyday use. Built**, not yet tried on the phone. The screen stays on while connected or playing. Leaving the app stops the sensor and coming back starts it again. The back button stops the sensor before it closes the app.
+8. **Ten-minute test (Leonardo) and README.** Frame time, lost data and heat, with each sensor.
 
 ## Checks
 - All current tests still pass on Linux after every step, plus new ones for the Android port class with made-up data.

@@ -85,6 +85,7 @@ if [ "$BENCH" = 1 ]; then
 fi
 ARGS=()
 if [ $# -gt 0 ]; then ARGS=(--esa command_line_params "$(IFS=,; echo "$*")"); fi
+adb shell am force-stop "$APP"  # again: it may have been opened by hand meanwhile
 adb logcat -c
 adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$APP" "${ARGS[@]}"
 if [ "$BENCH" = 1 ] || [ "$MODE" = usb-test ] || [ "$MODE" = live ]; then

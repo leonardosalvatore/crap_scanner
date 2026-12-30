@@ -23,6 +23,7 @@ class Sr18(args: Array<String>, private val data: Port?, private val commands: P
     companion object {
         init { System.loadLibrary("sr18") }
         private var last: Thread? = null  // it goes on after close(), until the sensor has stopped
+        val running get() = last?.isAlive ?: false
     }
 
     private val inbox = ByteArrayOutputStream()

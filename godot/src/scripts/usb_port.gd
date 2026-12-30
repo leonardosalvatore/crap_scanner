@@ -41,6 +41,11 @@ func is_open() -> bool:
 	return path != ""
 
 
+# Android has yet to ask the user, or the user to answer.
+func is_waiting() -> bool:
+	return path != "" and _id == 0 and not _failed
+
+
 # False once the device is unplugged, or the user said no.
 func is_alive() -> bool:
 	if path == "" or _failed:

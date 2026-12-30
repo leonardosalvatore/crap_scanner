@@ -19,6 +19,7 @@ func _ready() -> void:
 		return
 	var m = load("res://scenes/main.tscn").instantiate()
 	add_child(m)
+	add_child(load("res://scripts/phone.gd").new(m))
 	if Engine.has_singleton("UsbSerial"):
 		print("USB serial devices: ", Engine.get_singleton("UsbSerial").list())
 	else:

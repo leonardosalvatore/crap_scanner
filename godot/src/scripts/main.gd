@@ -39,6 +39,7 @@ var _failed := false  # and whether it gave up with that
 # Tests start the scene themselves, and must neither depend on what was chosen last nor change it.
 var _remember := false
 var _proto := NovaProtocol.new()
+var _decoder := Decoder.new()  # for the SR18 while it is live
 var _ports: Array[Dictionary] = []
 var _streaming := false  # the scanner has answered the start command
 var _asked_at := 0
@@ -223,6 +224,7 @@ func select_sensor(sensor: int) -> void:
 	_sensor_pos = Vector3.ZERO
 	%Sensor.transform = Transform3D.IDENTITY
 	%Aim.set_sensor(sensor)
+	cloud.beams = %Aim.beams > 0
 	%Title.text = Sensors.ALL[sensor]["title"]
 	%Sr18Options.visible = sensor == Sensors.SR18
 	%FillButton.visible = sensor == Sensors.SR18
@@ -270,6 +272,7 @@ func _save() -> void:
 
 func _exit_tree() -> void:
 	_disconnect()
+	_decoder.stop()
 
 
 func _disconnect() -> void:
@@ -330,6 +333,18 @@ func _begin() -> void:
 	_state = {}
 	_start()
 	_update_buttons()
+
+
+# Goes back to the port that was open last. Used on Android, see phone.gd.
+func reconnect() -> void:
+	var err: String = _port.reopen()
+	if err == "":
+		_begin()
+	else:
+		_lost = true
+		_message = err
+		_failed = true
+		refresh_ports()
 
 
 func _start() -> void:
@@ -493,9 +508,14 @@ func _process(delta: float) -> void:
 	_update_legend()
 
 
-func _read_frames() -> void:
-	_proto.feed(_port.take())
-	_handle_frames()
+func _read_frames(last := false) -> void:
+	if _proto.pipe:
+		_decoder.feed(_proto, _port.take())
+		for frame in _decoder.take(_proto, last):
+			_handle_frame(frame[0], frame[1])
+	else:
+		_proto.feed(_port.take())
+		_handle_frames()
 	if _recorder.is_recording():
 		_recorder.commit()
 		if not _recorder.is_recording():  # it gave up
@@ -507,18 +527,22 @@ func _handle_frames() -> void:
 		var pkt := _proto.next()
 		if pkt.is_empty():
 			break
-		if _recorder.is_recording():
-			_recorder.add(_proto.raw)
-			if not _recorder.is_recording():
-				_recording_ended()
-		match _proto.raw[2]:
-			NovaProtocol.HELLO:
-				_hello_raw = _proto.raw
-			NovaProtocol.POSE:
-				_pose_raw = _proto.raw
-		_handle(pkt)
-		if _rec_waiting and _streaming:
-			_start_recording()
+		_handle_frame(pkt, _proto.raw)
+
+
+func _handle_frame(pkt: Dictionary, raw: PackedByteArray) -> void:
+	if _recorder.is_recording():
+		_recorder.add(raw)
+		if not _recorder.is_recording():
+			_recording_ended()
+	match raw[2]:
+		NovaProtocol.HELLO:
+			_hello_raw = raw
+		NovaProtocol.POSE:
+			_pose_raw = raw
+	_handle(pkt)
+	if _rec_waiting and _streaming:
+		_start_recording()
 
 
 # Unplugging the scanner ends the serial reader. Drop the port when that happens, keeping the cloud.
@@ -530,7 +554,7 @@ func _check_alive() -> void:
 	if _port.is_alive():
 		return
 	# Whatever it said last is still waiting to be read, such as why it stopped.
-	_read_frames()
+	_read_frames(true)
 	_stop_recording()
 	_lost = true
 	_streaming = false

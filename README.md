@@ -435,6 +435,7 @@ cd godot
 ./godot --headless --path src -s tests/test_sensors.gd
 ./godot --headless --path src -s tests/test_recording.gd
 ./godot --headless --path src -s tests/test_usb_port.gd
+./godot --headless --path src -s tests/test_phone.gd
 ../sr18/build/test_turn    # the SR18 helper's own, built along with it
 ```
 

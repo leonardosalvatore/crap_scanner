@@ -56,7 +56,8 @@ var _fill := MultiMeshInstance3D.new()  # the voxels between the rows of a turn
 var _fill_mat := ShaderMaterial.new()
 var _filling := true
 var _surface := preload("res://scripts/surface.gd").new()
-var _surfaced := 0  # points handed to the surface so far. Hidden or not: the beams end on it
+var _surfaced := 0  # points handed to the surface so far
+var beams := true  # the sensor's beams end on the surface, so that it is needed even while hidden
 
 
 func _ready() -> void:
@@ -446,7 +447,7 @@ func _instance_xform(i: int) -> Transform3D:
 
 
 func _feed_surface() -> void:
-	if _surfaced == count:
+	if _surfaced == count or turns > 0 or not (beams or render_mode == Render.SURFACE):
 		return
 	var sizes := PackedFloat32Array()
 	for i in range(_surfaced, count):
@@ -486,6 +487,7 @@ func is_building() -> bool:
 
 func _apply_render_mode() -> void:
 	_surface.visible = render_mode == Render.SURFACE
+	_feed_surface()
 	# The other modes do not draw it, and there may be no next turn: the sensor or a recording may have ended.
 	if render_mode == Render.SURFACE and turns > 0:
 		_show_turn_surface()

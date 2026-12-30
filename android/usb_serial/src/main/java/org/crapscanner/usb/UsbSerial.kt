@@ -202,6 +202,10 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
         ports.remove(id)?.close()
     }
 
+    // An SR18 is still being told to stop, or live.
+    @UsedByGodot
+    fun isStopping(): Boolean = Sr18.running
+
     override fun onMainDestroy() {
         ports.keys.toList().forEach { close(it) }
     }
