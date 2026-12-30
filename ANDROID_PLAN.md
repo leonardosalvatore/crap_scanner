@@ -30,8 +30,12 @@
    - On Android at most 200,000 points are kept. Then the viewer says it is full.
    - Godot no longer drops to 30 frames per second by itself after a hiccup.
    - The aim of 14 ms with everything on was just missed. Sorting the lines by how many cubes they need could still save some.
-3. **USB plugin.** A small Kotlin plugin using `usb-serial-for-android`. It finds the sensor, asks permission, reads, writes, and notices unplugging. From here on installing and logs go over Wi-Fi: `./android.sh --wifi`, once, with the cable still in.
-4. **SR18 live.** `bridge.cpp` and Benewake's SDK become a library inside the app, with its serial code replaced by the plugin. Decoding a turn moves to a thread. With **Latest turn only** off, points take 7 ms per 1,000 to add, so they are spread over several frames.
+3. **USB plugin. Done.**
+   - `android/usb_serial` is the plugin, on top of `usb-serial-for-android`. It finds devices, asks permission, reads ahead, writes, and notices unplugging. `android.sh` builds it.
+   - `usb_port.gd` has the same methods as `SerialPort`, and the NOVA 20 already uses it on Android. That is most of step 5, but not tried with the scanner yet.
+   - Debugging over Wi-Fi: `./android.sh --wifi`, once, with the cable still in.
+   - `./android.sh --usb-test` listens to the SR18 and counts what is missing. **Measured: 268 kB/s for 20 seconds, 60,044 packets with points, none missing.** The SR18 sent them without a start command.
+4. **SR18 live.** `bridge.cpp` and Benewake's SDK become a library inside the app, which gets the plugin's ports: the SDK can be handed its own. Decoding a turn moves to a thread. With **Latest turn only** off, points take 7 ms per 1,000 to add, so they are spread over several frames.
 5. **NOVA 20 live.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
 6. **Touch and layout.** Bigger buttons, and a panel that folds away.
 7. **Everyday use.** The screen stays on while connected, the sensor stops when the app goes to the background, and settings are kept.
@@ -44,7 +48,8 @@
 
 ## Risks
 - **Heat:** the measurements last about a minute. A phone slows down when it gets hot, so step 8 tests for longer.
-- **SR18 speed:** its data port runs at 3,125,000 baud. Only step 4 will prove that the phone keeps up. The SDK's own processor time is not measured yet either.
+- **SR18 speed:** the phone reads the data port without loss for 20 seconds with nothing else to do. Still open: the same while drawing, and the SDK's own processor time.
+- **USB cable:** the first one gave no connection at all, a second one works.
 - **Power:** the SR18 keeps its own 12-16 V supply. The phone may have to power the NOVA 20 scanner, which drains its battery.
 - **SDK licence:** I found none, so keep an app with the SDK inside on your own devices until Benewake agrees to more.
 

@@ -1,8 +1,9 @@
-# Where the Android app starts, see android.sh. The viewer is the same one; until the app can reach a
-# sensor it plays the simulated NOVA 20 scan.
+# Where the Android app starts, see android.sh. The viewer is the same one.
 extends Node
 
 const BENCH := "user://bench"  # put there by ./android.sh --bench, along with what it plays
+const SIM := "user://sim"  # put there by ./android.sh --sim
+const USB_TEST := "user://usb-test"  # and this by ./android.sh --usb-test
 const DP_PER_PX := 0.8  # the panel was made for a monitor, so somewhat smaller than Android's own units
 
 
@@ -12,7 +13,16 @@ func _ready() -> void:
 	if DirAccess.dir_exists_absolute(BENCH):
 		await load("res://tests/bench.gd").run(self, BENCH)
 		return
+	if FileAccess.file_exists(USB_TEST):
+		await load("res://tests/usb_test.gd").run(self)
+		return
 	var m = load("res://scenes/main.tscn").instantiate()
 	add_child(m)
+	if Engine.has_singleton("UsbSerial"):
+		print("USB serial devices: ", Engine.get_singleton("UsbSerial").list())
+	else:
+		push_error("the USB plugin is missing")
+	if not FileAccess.file_exists(SIM):
+		return
 	await get_tree().process_frame
 	await load("res://tests/demo.gd").play(get_tree(), m)

@@ -18,6 +18,10 @@ window/size/viewport_height=900
 window/handheld/orientation=4
 window/frame_pacing/android/swappy_mode=0
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/usb_serial/plugin.cfg")
+
 [rendering]
 
 textures/vram_compression/import_etc2_astc=true

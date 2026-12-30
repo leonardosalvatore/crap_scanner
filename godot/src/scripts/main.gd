@@ -30,7 +30,7 @@ const FAULT_LEVELS := {1: "warning", 2: "SHUT DOWN", 3: "standby"}
 @onready var slot_buttons: Array[Node] = %SlotRow.get_children()
 @onready var status: RichTextLabel = %Status
 
-var _port = SerialPort.new()  # or a Sr18Port, which has the same methods
+var _port = _new_port(Sensors.NOVA20)
 var _sensor := Sensors.NOVA20
 var _options := SR18_DEFAULTS.duplicate()  # of the SR18
 var _state := {}  # the last STATE frame of the SR18
@@ -189,6 +189,19 @@ func _set_up_recordings(saved: ConfigFile) -> void:
 	%PlayButton.pressed.connect(_on_play_pressed)
 
 
+# All of these have the same methods.
+static func _new_port(sensor: int) -> RefCounted:
+	if sensor == Sensors.SR18:
+		return Sr18Port.new()
+	return UsbPort.new() if OS.has_feature("android") else SerialPort.new()
+
+
+static func _list_ports(sensor: int) -> Array[Dictionary]:
+	if sensor == Sensors.SR18:
+		return Sr18Port.list()
+	return UsbPort.list() if OS.has_feature("android") else SerialPort.list()
+
+
 # Changes to another sensor: drops the connection and the cloud, which is the other one's.
 func select_sensor(sensor: int) -> void:
 	%SensorList.select(sensor)
@@ -198,7 +211,7 @@ func select_sensor(sensor: int) -> void:
 	_live_port = null
 	cloud.clear()
 	_sensor = sensor
-	_port = Sr18Port.new() if sensor == Sensors.SR18 else SerialPort.new()
+	_port = _new_port(sensor)
 	if sensor == Sensors.SR18:
 		_port.options = _options
 	_lost = false
@@ -272,7 +285,7 @@ func refresh_ports() -> void:
 	var was := ""
 	if port_list.selected >= 0 and port_list.selected < _ports.size():
 		was = _ports[port_list.selected]["path"]
-	_ports = Sr18Port.list() if _sensor == Sensors.SR18 else SerialPort.list()
+	_ports = _list_ports(_sensor)
 	port_list.clear()
 	for p in _ports:
 		port_list.add_item(p["label"])

@@ -1,0 +1,20 @@
+// Versions as in config.gradle of Godot's own Android template. The library's is also in
+// godot/src/addons/usb_serial/export.gd, which is what puts it into the app.
+plugins {
+    id 'com.android.library' version '8.13.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.21'
+}
+android {
+    namespace 'org.crapscanner.usb'
+    compileSdk 36
+    defaultConfig { minSdk 24 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+dependencies {
+    compileOnly 'org.godotengine:godot:4.8.0.stable'
+    implementation 'com.github.mik3y:usb-serial-for-android:3.12.0'
+}

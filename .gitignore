@@ -10,6 +10,11 @@
 /godot/Godot_v*
 /godot/*.zip
 /godot/src/.godot/
+# Godot's Android project and the USB plugin, both put there by android.sh
+/godot/src/android/
+/godot/src/addons/usb_serial/*.aar
+/android/usb_serial/.gradle/
+/android/usb_serial/.kotlin/
 
 # Build output
 build/
