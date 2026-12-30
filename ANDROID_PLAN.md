@@ -44,7 +44,17 @@
 5. **NOVA 20 live. Skipped for now.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
 6. **Touch and layout. Works**; Leonardo tried the button that folds the panel. Everything in the panel is at least 40 units high, the panel scrolls from on top of buttons, folds away, and keeps clear of the camera's hole. All in `phone.gd`; the desktop layout is as it was.
 7. **Everyday use. Works**: leaving, coming back and the screen staying on were tested with the live SR18, the back button was not. The screen stays on while connected or playing. Leaving the app stops the sensor and coming back starts it again. The back button stops the sensor before it closes the app.
-8. **Ten-minute test (Leonardo) and README.** Frame time, lost data and heat, with each sensor.
+8. **README** for the Android app.
+
+## Before publishing on the Play Store
+Postponed until then by Leonardo, on 30 December 2026.
+- **Benewake's permission** to distribute their SDK inside the app. I found no licence, so without it the SR18 part cannot be published. Worth asking early: everything else depends on the answer.
+- **Ten-minute test** with each sensor: frame time, lost data and heat.
+- NOVA 20 live (step 5), or leave it out of the first version.
+- A release build signed with a key of its own, as an app bundle. So far it is a debug build.
+- The final name, app id and icon. The id `org.crapscanner.viewer` cannot be changed once published.
+- Leave the test tools out of the app, and try it on other phones: only the Pixel 6a has been used.
+- Check what the Play Store asks for at that time: privacy statement, target Android version, testing period.
 
 ## Checks
 - All current tests still pass on Linux after every step, plus new ones for the Android port class with made-up data.
@@ -52,8 +62,8 @@
 - On the phone I only read text. You judge the picture.
 
 ## Risks
-- **Heat:** the measurements last about a minute. A phone slows down when it gets hot, so step 8 tests for longer.
-- **SR18 over a longer time:** so far no loss while drawing, but only for about 40 seconds. Step 8 tests ten minutes.
+- **Heat:** the measurements last about a minute. A phone slows down when it gets hot, so the test before publishing runs for longer.
+- **SR18 over a longer time:** so far no loss while drawing, but only for about 40 seconds. The ten-minute test before publishing will tell.
 - **USB cable:** the first one gave no connection at all, a second one works.
 - **Power:** the SR18 keeps its own 12-16 V supply. The phone may have to power the NOVA 20 scanner, which drains its battery.
 - **SDK licence:** I found none, so keep an app with the SDK inside on your own devices until Benewake agrees to more.
@@ -64,4 +74,4 @@
 - Landscape only to start with, unless Leonardo says otherwise.
 
 ## Not included
-Play Store release, iPhone, Bluetooth or Wi-Fi to the sensor, and using the phone's own camera or motion sensors.
+iPhone, Bluetooth or Wi-Fi to the sensor, and using the phone's own camera or motion sensors.
