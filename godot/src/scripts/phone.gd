@@ -78,8 +78,8 @@ func _process(_delta: float) -> void:
 func _notification(what: int) -> void:
 	match what:
 		NOTIFICATION_APPLICATION_PAUSED:
-			# Android's question whether the app may use the sensor also pauses it.
-			if main._port.is_open() and not main._port.is_waiting():
+			# Android's question whether the app may use the sensor, or the camera, also pauses it.
+			if main._port.is_open() and not main._port.is_waiting() and not main._phone_camera.is_waiting():
 				_resume = true
 				main._disconnect()
 				main._update_buttons()

@@ -37,6 +37,7 @@ var _port = _new_port(Sensors.NOVA20)
 var _sensor := Sensors.NOVA20
 var _demo := false  # the SR18 is the simulated one
 var _demo_camera: DemoCamera = null
+var _phone_camera := PhoneCamera.new()
 var _options := SR18_DEFAULTS.duplicate()  # of the SR18
 var _state := {}  # the last STATE frame of the SR18
 var _message := ""  # what the SR18's helper last said
@@ -257,15 +258,16 @@ func select_sensor(choice: int) -> void:
 	%LatestButton.disabled = sensor != Sensors.SR18
 	%LatestButton.set_pressed_no_signal(sensor == Sensors.SR18 and _options["latest"] != 0)
 	_on_render_selected(cloud.Render.VOXELS if _demo else Sensors.ALL[sensor]["render"])
-	# So far only the demo has a camera.
-	colour_buttons[cloud.Colour.CAMERA].visible = _demo
+	colour_buttons[cloud.Colour.CAMERA].visible = _demo or sensor == Sensors.SR18 and _phone_camera.exists()
 	if _demo:
 		if _demo_camera == null:
 			_demo_camera = DemoCamera.new()
-		cloud.show_picture(_demo_camera.picture([]), _demo_camera.view.to_picture(_options["flip"] != 0))
+		cloud.show_picture(_demo_camera.picture([]), _demo_camera.view, _options["flip"] != 0)
 		_on_colour_selected(cloud.Colour.CAMERA)
-	elif cloud.colour_mode == cloud.Colour.CAMERA:
-		_on_colour_selected(cloud.Colour.HEIGHT)
+	else:
+		cloud.hide_picture()
+		if cloud.colour_mode == cloud.Colour.CAMERA:
+			_on_colour_selected(cloud.Colour.HEIGHT)
 	refresh_ports()
 	_save()
 
@@ -298,6 +300,7 @@ func _save() -> void:
 
 func _exit_tree() -> void:
 	_disconnect()
+	_phone_camera.stop()
 	_decoder.stop()
 
 
@@ -472,6 +475,8 @@ func _on_play_pressed() -> void:
 		_update_buttons()
 		return
 	cloud.clear()
+	if cloud.colour_mode == cloud.Colour.CAMERA:
+		_on_colour_selected(cloud.Colour.HEIGHT)  # recordings hold no pictures yet
 	_proto = NovaProtocol.new()
 	_proto.pipe = _sensor == Sensors.SR18
 	_lost = false
@@ -536,6 +541,7 @@ func _update_buttons() -> void:
 
 
 func _process(delta: float) -> void:
+	_run_camera()
 	if _player.is_playing():
 		_proto.feed(_player.take(delta))
 		_handle_frames()
@@ -553,7 +559,7 @@ func _process(delta: float) -> void:
 
 func _read_frames(last := false) -> void:
 	if _proto.pipe:
-		_decoder.feed(_proto, _port.take(), _add_picture.bind(_options["flip"] != 0) if _demo else Callable())
+		_decoder.feed(_proto, _port.take(), _picture_maker())
 		for frame in _decoder.take(_proto, last):
 			_handle_frame(frame[0], frame[1])
 	else:
@@ -565,11 +571,24 @@ func _read_frames(last := false) -> void:
 			_recording_ended()
 
 
-# Runs on the decoder's thread.
-func _add_picture(pkt: Dictionary, flipped: bool) -> void:
-	if pkt["type"] == NovaProtocol.TURN:
-		pkt["picture"] = _demo_camera.picture(pkt["pos"], flipped)
-		pkt["to_picture"] = _demo_camera.view.to_picture(flipped)
+# What adds the camera's picture to a turn, on the decoder's thread.
+func _picture_maker() -> Callable:
+	var flipped: bool = _options["flip"] != 0
+	if _demo:
+		return func(pkt: Dictionary):
+			if pkt["type"] == NovaProtocol.TURN:
+				pkt["picture"] = _demo_camera.picture(pkt["pos"], flipped)
+	return _phone_camera.maker(flipped) if _phone_camera.is_on() else Callable()
+
+
+# The phone's camera is only on while its colours are to be seen.
+func _run_camera() -> void:
+	var wanted: bool = _port.is_open() and _sensor == Sensors.SR18 and not _demo and cloud.colour_mode == cloud.Colour.CAMERA
+	if wanted:
+		_phone_camera.run(_options["flip"] != 0)
+	elif _phone_camera.is_on():
+		_phone_camera.stop()
+		cloud.hide_picture()
 
 
 func _handle_frames() -> void:
@@ -613,6 +632,8 @@ func _check_alive() -> void:
 
 
 func _handle(pkt: Dictionary) -> void:
+	if pkt.has("picture"):
+		cloud.show_picture(pkt["picture"], _demo_camera.view if _demo else _phone_camera.view, _options["flip"] != 0)
 	match pkt["type"]:
 		NovaProtocol.HELLO:
 			_streaming = true
@@ -643,8 +664,6 @@ func _handle(pkt: Dictionary) -> void:
 			_rate_count += n
 			_last_frame_ms = Time.get_ticks_msec()
 		NovaProtocol.TURN:
-			if pkt.has("picture"):
-				cloud.show_picture(pkt["picture"], pkt["to_picture"])
 			cloud.show_turn(pkt)
 			_rate_count += pkt["count"]
 			_last_frame_ms = Time.get_ticks_msec()
@@ -713,6 +732,8 @@ func _update_status() -> void:
 			state.append("still")
 		if not state.is_empty():
 			lines.append("[color=#909090]%s[/color]" % " ".join(state))
+		if _phone_camera.is_on() and _phone_camera.message:
+			lines.append("[color=#ffc040]%s[/color]" % _phone_camera.message)
 		if cloud.is_building():
 			lines.append("[color=#909090]building surface[/color]")
 		if cloud.dropped > 0:

@@ -438,6 +438,7 @@ cd godot
 ./godot --headless --path src -s tests/test_phone.gd
 ./godot --headless --path src -s tests/test_demo.gd
 ./godot --headless --path src -s tests/test_picture.gd
+./godot --headless --path src -s tests/test_phone_camera.gd
 ../sr18/build/test_turn    # the SR18 helper's own, built along with it
 ```
 

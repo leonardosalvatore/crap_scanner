@@ -417,16 +417,22 @@ func _materials() -> Array:
 	return [_dots_mat, _voxels_mat, _fill_mat] + _surface.materials()
 
 
-# What the camera sees from now on. It needs mipmaps. to_picture as in CameraView.
-func show_picture(image: Image, to_picture: Transform3D) -> void:
+# What the camera sees from now on. The image needs mipmaps.
+func show_picture(image: Image, view: CameraView, flipped: bool) -> void:
 	if _picture == null:
 		_picture = ImageTexture.create_from_image(image)
 	else:
 		_picture.update(image)
 	for mat: ShaderMaterial in _materials():
 		mat.set_shader_parameter("picture", _picture)
-		mat.set_shader_parameter("to_picture", to_picture)
-		mat.set_shader_parameter("picture_focal_px", CameraView.FOCAL_PX)
+		mat.set_shader_parameter("to_picture", view.to_picture(flipped))
+		mat.set_shader_parameter("picture_focal_px", view.focal)
+
+
+# The camera is off, so that everything is out of its sight.
+func hide_picture() -> void:
+	for mat: ShaderMaterial in _materials():
+		mat.set_shader_parameter("picture_focal_px", 0.0)
 
 
 func _update_colour() -> void:

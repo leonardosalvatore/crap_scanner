@@ -55,4 +55,49 @@ static func run(tree: SceneTree, m: Node) -> void:
 			m._state.get("lost", 0.0), m._state.get("fault", 0), m._state.get("fault_name", ""), m._state.get("own_angles", false),
 			m._proto.bad_crc, m._proto.skipped])
 	m._on_render_selected(1)
+	await try_camera(tree, m)
 	say("done")
+
+
+# Asks for the camera the first time. Prints numbers about its pictures, never the pictures.
+static func try_camera(tree: SceneTree, m: Node) -> void:
+	if not m._phone_camera.exists():
+		say("no camera")
+		return
+	say("cameras: %s" % m._phone_camera.plugin.cameras())
+	m._on_colour_selected(m.cloud.Colour.CAMERA)
+	var began := Time.get_ticks_msec()
+	while m._phone_camera.pictures == 0 and Time.get_ticks_msec() - began < WAIT_S * 1000:
+		await tree.process_frame
+	if m._phone_camera.pictures == 0:
+		say("no pictures. %s" % m._phone_camera.message)
+		return
+	say("first picture after %.1f s" % ((Time.get_ticks_msec() - began) / 1000.0))
+	await tree.create_timer(2.0).timeout
+	var pictures: int = m._phone_camera.pictures
+	var turns: int = m.cloud.turns
+	var frames := 0
+	var slow := 0
+	var worst := 0.0
+	var ages := 0
+	var start := Time.get_ticks_usec()
+	var last := start
+	while last - start < EACH_S * 1e6:
+		await tree.process_frame
+		var now := Time.get_ticks_usec()
+		var ms := (now - last) / 1000.0
+		last = now
+		frames += 1
+		slow += int(ms > 25.0)
+		worst = maxf(worst, ms)
+		ages += m._phone_camera.age_ms
+	var s := (last - start) / 1e6
+	say("camera   %.1f fps, %d of %d frames late, worst %.0f ms, %.2f turns/s, %.1f pictures/s, %d ms old on arrival" % [
+		frames / s, slow, frames, worst, (m.cloud.turns - turns) / s, (m._phone_camera.pictures - pictures) / s, ages / frames])
+	var view: CameraView = m._phone_camera.view
+	var seen := 0
+	for i in m.cloud.count:
+		var at: Vector3 = view.to_picture() * m.cloud.point(i)
+		seen += int(at.z > 0.05 and Rect2(0, 0, 1, 1).has_point(Vector2(at.x, at.y) / at.z))
+	say("         focal %.0f px, middle %s, %.0f%% of the points in view, %.2f%% lost, %d bad frames" % [view.focal, view.middle.round(),
+		100.0 * seen / maxi(m.cloud.count, 1), m._state.get("lost", 0.0), m._proto.bad_crc])

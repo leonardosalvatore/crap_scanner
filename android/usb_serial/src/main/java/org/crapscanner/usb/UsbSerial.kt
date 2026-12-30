@@ -8,6 +8,9 @@ package org.crapscanner.usb
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.util.Log
@@ -25,6 +28,8 @@ import org.godotengine.godot.plugin.GodotPlugin
 import org.godotengine.godot.plugin.UsedByGodot
 
 private const val TAG = "UsbSerial"
+private const val CAMERA = android.Manifest.permission.CAMERA
+private const val CAMERA_QUESTION = 4711
 private const val WRITE_MS = 500
 // The SR18 sends 300 kB per second. Reads are queued ahead, so that none has to wait for this app.
 private const val READS = 8
@@ -206,7 +211,100 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun isStopping(): Boolean = Sr18.running
 
+    // ---- the phone's camera, see PhoneCamera
+    @Volatile private var camera: PhoneCamera? = null
+    @Volatile private var asking = false
+
+    // The cameras on the back: id -> {focal, wide (degrees), parts (those behind it, separated by spaces)}
+    @UsedByGodot
+    fun cameras(): Dictionary {
+        val out = Dictionary()
+        try {
+            val manager = PhoneCamera.manager(context!!)
+            for (id in manager.cameraIdList) {
+                val it = manager.getCameraCharacteristics(id)
+                if (it.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_BACK) continue
+                out[id] = describe(it)
+                if (android.os.Build.VERSION.SDK_INT >= 28) (out[id] as Dictionary)["parts"] = it.physicalCameraIds
+                    .map { part -> "$part: ${describe(manager.getCameraCharacteristics(part))["wide"]} degrees" }.joinToString(", ")
+            }
+        } catch (e: Exception) { Log.w(TAG, "cannot list the cameras", e) }
+        return out
+    }
+
+    private fun describe(about: CameraCharacteristics): Dictionary {
+        val lens = PhoneCamera.lens(about)
+        val out = Dictionary()
+        out["focal"] = lens.focal
+        out["wide"] = Math.toDegrees(2 * Math.atan(WIDTH / 2 / lens.focal)).toInt()
+        return out
+    }
+
+    @UsedByGodot
+    fun isCameraAllowed(): Boolean = context!!.checkSelfPermission(CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    // Android's question is on the screen.
+    @UsedByGodot
+    fun isAskingForCamera(): Boolean = asking
+
+    @UsedByGodot
+    fun askForCamera() {
+        asking = true
+        runOnUiThread { activity!!.requestPermissions(arrayOf(CAMERA), CAMERA_QUESTION) }
+    }
+
+    override fun onMainRequestPermissionsResult(code: Int, permissions: Array<out String>?, results: IntArray?) {
+        if (code == CAMERA_QUESTION) asking = false
+    }
+
+    // Returns "" or what is wrong. Later on cameraError() tells.
+    @UsedByGodot
+    fun openCamera(id: String): String = try {
+        closeCamera()
+        PhoneCamera(context!!, id, ::displayDegrees).also { camera = it }.start()
+        ""
+    } catch (e: Exception) {
+        Log.w(TAG, "cannot open the camera", e)
+        camera?.neverOpened()
+        closeCamera()
+        e.message ?: e.toString()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun displayDegrees(): Int = (activity?.windowManager?.defaultDisplay?.rotation ?: 0) * 90
+
+    @UsedByGodot
+    fun isCameraOpen(): Boolean = camera != null
+
+    @UsedByGodot
+    fun cameraError(): String = camera?.error ?: ""
+
+    // The newest picture, or nothing if there is none since the last call.
+    @UsedByGodot
+    fun takePicture(): Dictionary {
+        val out = Dictionary()
+        val picture = camera?.take() ?: return out
+        out["rgba"] = picture.rgba
+        out["width"] = WIDTH
+        out["height"] = HEIGHT
+        out["focal"] = picture.lens.focal
+        out["middle_x"] = picture.lens.middleX
+        out["middle_y"] = picture.lens.middleY
+        out["age_ms"] = PhoneCamera.ageMs(picture)
+        return out
+    }
+
+    @UsedByGodot
+    fun closeCamera() {
+        camera?.close()
+        camera = null
+    }
+
+    // Android does not let an app look on from the background.
+    override fun onMainPause() = closeCamera()
+
     override fun onMainDestroy() {
+        closeCamera()
         ports.keys.toList().forEach { close(it) }
     }
 }
