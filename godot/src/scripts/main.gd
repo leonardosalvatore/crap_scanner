@@ -9,6 +9,9 @@ const CMD_START := "S"
 const CMD_STOP := "X"
 const ALIVE_CHECK_MS := 500
 const START_RETRY_MS := 1500  # ask again if the scanner has not answered, e.g. still booting
+const DEMO_HALL := "res://demo/hall.ranges"  # made by tests/make_demo.gd
+const DEMO_COPY := "user://demo_hall.ranges"  # the helper cannot read what is packed into the app
+const DEMO_PORT := "demo"
 const SETTINGS := "user://settings.cfg"
 # What the SR18's lists offer.
 const RANGES_M: Array[int] = [5, 10, 20, 30, 50]
@@ -32,6 +35,7 @@ const FAULT_LEVELS := {1: "warning", 2: "SHUT DOWN", 3: "standby"}
 
 var _port = _new_port(Sensors.NOVA20)
 var _sensor := Sensors.NOVA20
+var _demo := false  # the SR18 is the simulated one
 var _options := SR18_DEFAULTS.duplicate()  # of the SR18
 var _state := {}  # the last STATE frame of the SR18
 var _message := ""  # what the SR18's helper last said
@@ -108,6 +112,7 @@ func _ready() -> void:
 func _set_up_sensors() -> void:
 	for s in Sensors.ALL:
 		%SensorList.add_item(s["name"])
+	%SensorList.add_item("Demo")
 	for m in RANGES_M:
 		%RangeList.add_item("%d m" % m)
 	for mm in VOXELS_MM:
@@ -127,7 +132,10 @@ func _set_up_sensors() -> void:
 	%HideDirtyButton.button_pressed = _options["dirty"] == 0
 	%FillButton.button_pressed = _options["fill"] != 0
 	cloud.set_filling(_options["fill"] != 0)
-	%SensorList.item_selected.connect(select_sensor)
+	%SensorList.item_selected.connect(func(i: int):
+		select_sensor(i)
+		if i == Sensors.DEMO and not _port.is_open():
+			_on_connect_pressed())  # there is nothing to plug in or to choose first
 	%RangeList.item_selected.connect(func(i: int): _set_option("range", RANGES_M[i]))
 	%VoxelList.item_selected.connect(func(i: int): _set_option("voxel", VOXELS_MM[i]))
 	%FlipButton.toggled.connect(func(on: bool): _set_option("flip", int(on)))
@@ -150,8 +158,9 @@ func _set_up_sensors() -> void:
 			_update_look()
 			_save())
 	_update_look()
-	var last := Sensors.find(saved.get_value("sensor", "id", "nova20"))
-	if last != _sensor:
+	var id: String = saved.get_value("sensor", "id", "nova20")
+	var last := Sensors.DEMO if id == DEMO_PORT else Sensors.find(id)
+	if last != _choice():
 		select_sensor(last)
 
 
@@ -203,11 +212,18 @@ static func _list_ports(sensor: int) -> Array[Dictionary]:
 	return Sr18Port.list() if sensor == Sensors.SR18 else SerialPort.list()
 
 
+# What is picked in the list of sensors.
+func _choice() -> int:
+	return Sensors.DEMO if _demo else _sensor
+
+
 # Changes to another sensor: drops the connection and the cloud, which is the other one's.
-func select_sensor(sensor: int) -> void:
-	%SensorList.select(sensor)
-	if sensor == _sensor:
+func select_sensor(choice: int) -> void:
+	%SensorList.select(choice)
+	if choice == _choice():
 		return
+	var sensor := Sensors.SR18 if choice == Sensors.DEMO else choice
+	_demo = choice == Sensors.DEMO
 	_disconnect()
 	_live_port = null
 	cloud.clear()
@@ -225,7 +241,7 @@ func select_sensor(sensor: int) -> void:
 	%Sensor.transform = Transform3D.IDENTITY
 	%Aim.set_sensor(sensor)
 	cloud.beams = %Aim.beams > 0
-	%Title.text = Sensors.ALL[sensor]["title"]
+	%Title.text = "Demo: simulated SR18" if _demo else Sensors.ALL[sensor]["title"]
 	%Sr18Options.visible = sensor == Sensors.SR18
 	%FillButton.visible = sensor == Sensors.SR18
 	%HideDirtyButton.visible = sensor == Sensors.SR18
@@ -259,7 +275,7 @@ func _save() -> void:
 	if not _remember:
 		return
 	var file := ConfigFile.new()
-	file.set_value("sensor", "id", Sensors.ALL[_sensor]["id"])
+	file.set_value("sensor", "id", DEMO_PORT if _demo else Sensors.ALL[_sensor]["id"])
 	for name: String in _options:
 		file.set_value("sr18", name, _options[name])
 	file.set_value("recording", "slot", _slot)
@@ -289,6 +305,8 @@ func refresh_ports() -> void:
 	if port_list.selected >= 0 and port_list.selected < _ports.size():
 		was = _ports[port_list.selected]["path"]
 	_ports = _list_ports(_sensor)
+	if _demo:
+		_ports = [{"path": DEMO_PORT, "label": "no sensor needed"}]
 	port_list.clear()
 	for p in _ports:
 		port_list.add_item(p["label"])
@@ -312,11 +330,25 @@ func _on_connect_pressed() -> void:
 		return
 	if port_list.selected < 0 or port_list.selected >= _ports.size():
 		return
-	var err: String = _port.open(_ports[port_list.selected]["path"])
+	var err := _open_port(_ports[port_list.selected]["path"])
 	if err != "":
 		status.text = "[color=#ff8080]%s[/color]" % err
 		return
 	_begin()
+
+
+# Returns "" on success.
+func _open_port(path: String) -> String:
+	if path != DEMO_PORT:
+		return _port.open(path)
+	if not OS.has_feature("android") and not Sr18Port.is_built():
+		return "The SR18 helper is not built. Close the viewer and run ./run.sh, which builds it."
+	var copy := FileAccess.open(DEMO_COPY, FileAccess.WRITE)
+	if copy == null:
+		return "cannot write the demo's scene"
+	copy.store_buffer(FileAccess.get_file_as_bytes(DEMO_HALL))
+	copy.close()
+	return _port.launch(["--sim", ProjectSettings.globalize_path(DEMO_COPY)])
 
 
 # The port has just been opened.
@@ -382,7 +414,7 @@ func _go_live() -> String:
 		_live_port = port  # for another try, should this one fail
 		err = port.reopen()
 	elif port_list.selected >= 0 and port_list.selected < _ports.size():
-		err = _port.open(_ports[port_list.selected]["path"])
+		err = _open_port(_ports[port_list.selected]["path"])
 	if err == "":
 		_begin()
 	return err
@@ -417,7 +449,7 @@ func _recording_ended() -> void:
 # Plays through the same decoder as what comes from a sensor, which has to go for it.
 func _on_play_pressed() -> void:
 	var live = _port if _port.is_open() else _live_port
-	var live_sensor := _sensor if _port.is_open() else _live_sensor
+	var live_sensor := _choice() if _port.is_open() else _live_sensor
 	_disconnect()
 	_recording_error = ""
 	_slots[_slot] = Recording.info(_slot_dir(_slot))

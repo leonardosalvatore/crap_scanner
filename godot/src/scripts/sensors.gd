@@ -3,6 +3,7 @@ class_name Sensors
 extends RefCounted
 
 enum { NOVA20, SR18 }
+const DEMO := 2  # comes after these in the list: an SR18 that is simulated, so no sensor of its own
 
 const ALL: Array[Dictionary] = [
 	{
