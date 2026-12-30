@@ -5,9 +5,10 @@
 extends Control
 
 const AREA_SHARE := 1.0 / 4.0  # of the screen, so each side is the square root of that
-const EDGE := 8.0  # px from the frame's sides that resize, the corners take both
 const GAP := Vector2(14, 14)  # from the screen's corner it starts in
 const MIN_SIZE := Vector2(180, 135)
+
+var edge := 8.0  # px from the frame's sides that resize, the corners take both
 
 var _moving := false
 var _edges := Vector2i.ZERO  # -1, 0 or 1 per axis: which sides the drag took hold of
@@ -87,9 +88,9 @@ func _room() -> Vector2:
 func _edges_at(at: Vector2) -> Vector2i:
 	var e := Vector2i.ZERO
 	for axis in 2:
-		if at[axis] < EDGE:
+		if at[axis] < edge:
 			e[axis] = -1
-		elif at[axis] > size[axis] - EDGE:
+		elif at[axis] > size[axis] - edge:
 			e[axis] = 1
 	return e
 

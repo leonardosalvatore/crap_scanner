@@ -37,6 +37,7 @@ var _frustum := MeshInstance3D.new()
 var _sides := _material(SIDE_COLOUR)
 var _edges := _material(EDGE_COLOUR)
 var _drawn := Vector2.ZERO
+var _view_open := false
 var _angles := PackedFloat32Array()  # of the beams within the fan, see Sensors.beams
 var _seen := 0  # points of the cloud looked at so far
 var _measured := PackedFloat32Array()  # per beam, metres
@@ -80,7 +81,8 @@ func set_sensor(sensor: int) -> void:
 	beams = _angles.size()
 	reach = Sensors.ALL[sensor]["reach"]
 	_fan.visible = beams > 0
-	_frustum.visible = beams > 0  # no beams, no sensor view either
+	_frustum.rotation.y = deg_to_rad(Sensors.ALL[sensor]["view_yaw"])
+	_show_frustum()
 	fan_upright = false
 	lengths.resize(beams)
 	_measured.resize(beams)
@@ -90,6 +92,16 @@ func set_sensor(sensor: int) -> void:
 		mm.instance_count = beams
 		# Turning the fan upright or moving what hangs off it must not get the lot culled.
 		mm.custom_aabb = AABB(Vector3.ONE * -reach, Vector3.ONE * reach * 2)
+
+
+# With beams the pyramid is always there. Without, only while the sensor window is open.
+func show_view(open: bool) -> void:
+	_view_open = open
+	_show_frustum()
+
+
+func _show_frustum() -> void:
+	_frustum.visible = beams > 0 or _view_open
 
 
 func show_rays(on: bool) -> void:

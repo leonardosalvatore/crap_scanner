@@ -215,7 +215,11 @@ func _run() -> void:
 	m.get_node("%SensorViewButton").button_pressed = true
 	m.select_sensor(Sensors.SR18)
 	await process_frame
-	check(not m.get_node("%SensorViewButton").visible and not m.get_node("%SensorWindow").visible, "the SR18 has no sensor view, even if it was open")
+	check(m.get_node("%SensorWindow").visible, "the sensor view stays open for the SR18")
+	check((-m.sensor_camera.global_basis.z).is_equal_approx(Vector3.BACK) and m.sensor_camera.global_basis.y.is_equal_approx(Vector3.UP)
+		and is_equal_approx(m.sensor_camera.fov, 90.0), "and looks away from its cable, level")
+	check(aim._frustum.is_visible_in_tree() and (-aim._frustum.global_basis.z).is_equal_approx(Vector3.BACK), "as the pyramid shows")
+	m.get_node("%SensorViewButton").button_pressed = false
 	check(aim.beams == 0 and not aim._fan.visible and not aim._frustum.visible, "the SR18 shows no beams, nor the view's pyramid")
 	check(not m.get_node("%RaysButton").visible and not m.get_node("%SpotsButton").visible, "nor their checkboxes")
 	check(m.get_node("%LatestButton").button_pressed and not m.get_node("%LatestButton").disabled, "old points are deleted")
@@ -298,6 +302,7 @@ func _run() -> void:
 	check(m._port is SerialPort and aim.beams == 20 and aim._fan.visible and m.cloud.count == 0
 		and m.cloud.render_mode == 2, "and back to the NOVA 20")
 	check(m.get_node("%SensorViewButton").visible and not m.get_node("%SensorWindow").visible, "with its sensor view, closed")
+	check((-m.sensor_camera.global_basis.z).is_equal_approx(Vector3.FORWARD) and is_equal_approx(m.sensor_camera.fov, 70.0), "that looks along its beam again")
 	check(m.get_node("%RaysButton").visible and m.get_node("%LatestButton").disabled, "with its beams, and no turns")
 
 	if Sr18Port.is_built():

@@ -70,6 +70,8 @@ static func try_camera(tree: SceneTree, m: Node) -> void:
 	if m._phone_camera.has_wide():
 		m.get_node("%WideButton").button_pressed = true
 		await measure_camera(tree, m, "wide")
+	m.get_node("%SensorViewButton").button_pressed = true
+	await measure_camera(tree, m, "+ view")
 
 
 static func measure_camera(tree: SceneTree, m: Node, name: String) -> void:

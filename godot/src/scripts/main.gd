@@ -88,6 +88,7 @@ func _ready() -> void:
 	%ClearButton.pressed.connect(_on_clear_pressed)
 	%ResetViewButton.pressed.connect(_on_reset_view_pressed)
 	%SensorViewButton.toggled.connect(%SensorWindow.set_visible)
+	%SensorViewButton.toggled.connect(%Aim.show_view)
 	%CameraButton.toggled.connect(func(on: bool): auto_camera.animate = on)
 	auto_camera.taken_over.connect(%CameraButton.set_pressed_no_signal.bind(false))
 	auto_camera.sensor = sensor
@@ -255,10 +256,7 @@ func select_sensor(choice: int) -> void:
 	# The NOVA 20 has beams to show, but no turns: nothing tells when a point has had its time.
 	%RaysButton.visible = %Aim.beams > 0
 	%SpotsButton.visible = %Aim.beams > 0
-	# Nor does the SR18 look in one direction that a view could follow.
-	%SensorViewButton.visible = %Aim.beams > 0
-	if %Aim.beams == 0:
-		%SensorViewButton.button_pressed = false
+	sensor_camera.set_sensor(sensor)
 	%VoxelList.disabled = _options["latest"] != 0
 	%LatestButton.disabled = sensor != Sensors.SR18
 	%LatestButton.set_pressed_no_signal(sensor == Sensors.SR18 and _options["latest"] != 0)

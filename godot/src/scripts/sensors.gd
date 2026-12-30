@@ -12,6 +12,8 @@ const ALL: Array[Dictionary] = [
 		"title": "NOVA 20 scanner",
 		"reach": 8.0,  # metres; how long a beam is drawn that meets nothing known
 		"render": 2,  # Cloud.Render.SURFACE
+		"view_yaw": 0.0,  # degrees from the sensor's -z to where the sensor view looks
+		"view_fov": 70.0,  # and how wide: FOLLOW_HFOV_DEG in the firmware
 	},
 	{
 		"id": "sr18",
@@ -19,6 +21,8 @@ const ALL: Array[Dictionary] = [
 		"title": "SR18 LiDAR",
 		"reach": 50.0,
 		"render": 0,  # Cloud.Render.DOTS
+		"view_yaw": 180.0,  # away from its cable, as the phone's camera does. That is its -Y
+		"view_fov": 90.0,
 	},
 ]
 const NOVA20_FAN_DEG := 40.0  # first to last beam: onLidarFrame in the firmware

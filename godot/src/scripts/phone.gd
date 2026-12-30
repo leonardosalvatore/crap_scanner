@@ -7,6 +7,8 @@ extends Node
 
 const TOUCH_HEIGHT := 40.0  # of everything that can be pressed
 const POPUP_GAP := 18  # between the entries of a list
+const WINDOW_FRAME := 14  # around the sensor view, to take hold of
+const WINDOW_BAR := 30.0
 const PANEL_WIDTH := 300.0
 const STOP_MS := 3000  # longest wait for the sensor to stop before the app closes
 const HINT := "One finger turns the view, two slide and zoom it."
@@ -33,6 +35,13 @@ func _ready() -> void:
 	main.get_node("%VoxelSizeSlider").custom_minimum_size.y = TOUCH_HEIGHT
 	panel.get_node("Scroll").scroll_deadzone = 12
 	panel.get_node("Scroll/Margin/Box/Hint").text = HINT
+
+	var window: Control = main.get_node("%SensorWindow")
+	window.edge = WINDOW_FRAME
+	for side in ["left", "top", "right", "bottom"]:
+		window.get_node("Layout").add_theme_constant_override("margin_" + side, WINDOW_FRAME)
+	window.get_node("Layout/Box/Bar").custom_minimum_size.y = WINDOW_BAR
+	window.get_node("Layout/Box/Bar").vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	_bare.bg_color = Color(0.1, 0.1, 0.12, 0.6)
 	_bare.set_corner_radius_all(6)

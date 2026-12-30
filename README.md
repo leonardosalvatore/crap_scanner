@@ -347,7 +347,7 @@ example if its supply voltage is off.
 
 - **Keep it still while it scans.** Its position is not tracked, so what it sees turns and shifts along with
   it, and without **Delete old points** it smears.
-- **Laser rays**, **Impact spots** and **Sensor view** are only there for the NOVA 20, and **Delete old points** only for the
+- **Laser rays** and **Impact spots** are only there for the NOVA 20, and **Delete old points** only for the
   SR18: the NOVA 20 makes no turns that could replace each other.
 
 The work is done by `sr18/bridge.cpp`, which `run.sh` builds the first time. That takes `cmake` and `g++`,
@@ -399,7 +399,8 @@ beam's footprint does; the rays only in the main view, the one that sees them fr
 **Laser rays** and **Impact spots** in the panel switch either lot off.
 **Drawing range** adds three planes that cross at the scanner, with circles to read distances off:
 every 10 cm while all points are within 2 m, every 1 m once any is further. The
-**sensor view** rides on the scanner and looks along its beam, like the device's own sensor view.
+**sensor view** rides on the scanner and looks along its beam, like the device's own sensor view. For the SR18 it looks away from the cable (-Y), as
+a phone's camera mounted on it does.
 It starts out hidden: tick **Sensor view** in the panel to show it. It floats over the main view in a window of its own, a quarter of the screen's area in the top right
 corner to start with: drag the bar at its top to move it, and pull any edge or corner to resize it.
 It keeps to the corner it was left in when the window is resized or goes full screen. The wheel
