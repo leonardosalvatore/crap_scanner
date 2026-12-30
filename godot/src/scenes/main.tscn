@@ -506,6 +506,12 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "Camera"
 
+[node name="WideButton" type="CheckButton" parent="UI/Screen/Panel/Scroll/Margin/Box"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "Wide-angle camera"
+
 [node name="LegendStrip" type="ColorRect" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 material = SubResource("Legend_mat")

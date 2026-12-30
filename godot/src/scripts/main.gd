@@ -146,6 +146,11 @@ func _set_up_sensors() -> void:
 		cloud.set_filling(on)
 		_set_option("fill", int(on)))
 	%LatestButton.toggled.connect(func(on: bool): _set_option("latest", int(on)))
+	%WideButton.button_pressed = bool(saved.get_value("view", "wide_camera", false))
+	_phone_camera.wide = %WideButton.button_pressed
+	%WideButton.toggled.connect(func(on: bool):
+		_phone_camera.wide = on
+		_save())
 	_set_up_recordings(saved)
 	%VoxelSizeSlider.value_changed.connect(func(factor: float):
 		cloud.set_voxel_factor(factor)
@@ -295,6 +300,7 @@ func _save() -> void:
 	file.set_value("view", "voxel_factor", %VoxelSizeSlider.value)
 	file.set_value("view", "depth_shading", %DepthButton.button_pressed)
 	file.set_value("view", "glow", %GlowButton.button_pressed)
+	file.set_value("view", "wide_camera", %WideButton.button_pressed)
 	file.save(SETTINGS)
 
 
@@ -513,6 +519,7 @@ func _on_render_selected(index: int) -> void:
 
 func _on_colour_selected(index: int) -> void:
 	cloud.set_colour_mode(index as int)
+	%WideButton.visible = index == cloud.Colour.CAMERA and not _demo and _phone_camera.has_wide()
 	(colour_buttons[index] as Button).button_pressed = true
 
 

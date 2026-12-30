@@ -13,14 +13,14 @@ class Pretend:
 	var opened := ""
 	var broken := ""
 	var next := {}
-	func cameras() -> Dictionary: return {"0": {}, "2": {}} if there else {}
+	func cameras() -> Dictionary: return {"0": {"widest": "3"}, "2": {}} if there else {}
 	func isCameraAllowed() -> bool: return allowed
 	func isAskingForCamera() -> bool: return asking
 	func askForCamera() -> void:
 		asked += 1
 		asking = true
-	func openCamera(id: String) -> String:
-		opened = id
+	func openCamera(id: String, part: String) -> String:
+		opened = id + part
 		return ""
 	func isCameraOpen() -> bool: return opened != ""
 	func cameraError() -> String: return broken
@@ -92,6 +92,14 @@ func _run() -> void:
 	while m.cloud._picture == null and Time.get_ticks_msec() - began < 5000:
 		await process_frame
 	check(m.cloud._picture != null and camera.pictures == 1 and camera.view.focal == 500.0, "a picture gets to the cloud, with how it was seen")
+	var wide: Button = m.get_node("%WideButton")
+	check(wide.visible, "the wide-angle camera is offered")
+	wide.button_pressed = true
+	await frames()
+	check(plugin.opened == "03", "and takes over at once")
+	wide.button_pressed = false
+	await frames()
+	check(plugin.opened == "0", "as does the main one")
 	plugin.broken = "gone"
 	await frames()
 	check(camera.message == "gone" and plugin.opened == "", "a camera that fails says so")
@@ -99,7 +107,7 @@ func _run() -> void:
 	check(plugin.opened == "0", "and is tried again")
 	m._on_colour_selected(m.cloud.Colour.HEIGHT)
 	await frames()
-	check(plugin.opened == "" and not camera.is_on(), "other colours switch it off")
+	check(plugin.opened == "" and not camera.is_on() and not wide.visible, "other colours switch it off")
 	m._on_colour_selected(m.cloud.Colour.CAMERA)
 	await frames()
 	check(plugin.opened == "0", "and back on")

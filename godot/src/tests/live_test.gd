@@ -66,11 +66,19 @@ static func try_camera(tree: SceneTree, m: Node) -> void:
 		return
 	say("cameras: %s" % m._phone_camera.plugin.cameras())
 	m._on_colour_selected(m.cloud.Colour.CAMERA)
+	await measure_camera(tree, m, "main")
+	if m._phone_camera.has_wide():
+		m.get_node("%WideButton").button_pressed = true
+		await measure_camera(tree, m, "wide")
+
+
+static func measure_camera(tree: SceneTree, m: Node, name: String) -> void:
+	m._phone_camera.pictures = 0
 	var began := Time.get_ticks_msec()
 	while m._phone_camera.pictures == 0 and Time.get_ticks_msec() - began < WAIT_S * 1000:
 		await tree.process_frame
 	if m._phone_camera.pictures == 0:
-		say("no pictures. %s" % m._phone_camera.message)
+		say("%s: no pictures. %s" % [name, m._phone_camera.message])
 		return
 	say("first picture after %.1f s" % ((Time.get_ticks_msec() - began) / 1000.0))
 	await tree.create_timer(2.0).timeout
@@ -92,8 +100,8 @@ static func try_camera(tree: SceneTree, m: Node) -> void:
 		worst = maxf(worst, ms)
 		ages += m._phone_camera.age_ms
 	var s := (last - start) / 1e6
-	say("camera   %.1f fps, %d of %d frames late, worst %.0f ms, %.2f turns/s, %.1f pictures/s, %d ms old on arrival" % [
-		frames / s, slow, frames, worst, (m.cloud.turns - turns) / s, (m._phone_camera.pictures - pictures) / s, ages / frames])
+	say("%-8s %.1f fps, %d of %d frames late, worst %.0f ms, %.2f turns/s, %.1f pictures/s, %d ms old on arrival" % [
+		name, frames / s, slow, frames, worst, (m.cloud.turns - turns) / s, (m._phone_camera.pictures - pictures) / s, ages / frames])
 	var view: CameraView = m._phone_camera.view
 	var seen := 0
 	for i in m.cloud.count:

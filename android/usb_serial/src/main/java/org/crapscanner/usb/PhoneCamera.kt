@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
 import android.media.Image
 import android.media.ImageReader
 import android.os.Build
@@ -31,10 +32,11 @@ class Lens(val focal: Double, val middleX: Double, val middleY: Double)
 // rgba is upright and time that of the exposure, on the clock of SystemClock.elapsedRealtimeNanos.
 class Picture(val rgba: ByteArray, val time: Long, val lens: Lens)
 
-class PhoneCamera(private val context: Context, private val id: String, private val displayDegrees: () -> Int) {
+// part is one of the cameras that id is made of, such as the wide-angle one, or "" to leave it to Android.
+class PhoneCamera(private val context: Context, private val id: String, private val part: String, private val displayDegrees: () -> Int) {
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
-    private val about = manager(context).getCameraCharacteristics(id)
+    private val about = manager(context).getCameraCharacteristics(part.ifEmpty { id })
     private val lens = lens(about)
     private val sensorDegrees = about.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
     private val reader = ImageReader.newInstance(WIDTH, HEIGHT, ImageFormat.YUV_420_888, 3)
@@ -65,7 +67,15 @@ class PhoneCamera(private val context: Context, private val id: String, private 
     private fun stream(camera: CameraDevice) {
         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         request.addTarget(reader.surface)
-        camera.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+        val output = OutputConfiguration(reader.surface)
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (part != "") output.setPhysicalCameraId(part)
+            // Straight lines stay straight, which a wide lens would bend
+            val modes = about.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: IntArray(0)
+            if (CaptureRequest.DISTORTION_CORRECTION_MODE_FAST in modes)
+                request.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CaptureRequest.DISTORTION_CORRECTION_MODE_FAST)
+        }
+        camera.createCaptureSessionByOutputConfigurations(listOf(output), object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
                 if (closed) return
                 try { session.setRepeatingRequest(request.build(), null, handler) } catch (e: Exception) { fail("the camera does not start: ${e.message}") }

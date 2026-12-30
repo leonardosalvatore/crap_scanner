@@ -13,6 +13,15 @@ var message := ""  # what is wrong, fit to show in the UI
 var pictures := 0  # that have arrived
 var age_ms := 0  # of the last one when it did
 
+var wide := false:  # use the wide-angle one
+	set(on):
+		if on == wide:
+			return
+		wide = on
+		if _on:
+			plugin.closeCamera()  # run() opens the other one
+			_tried_at = Time.get_ticks_msec() - RETRY_MS
+
 var _on := false
 var _asked := false
 var _tried_at := -RETRY_MS
@@ -21,6 +30,10 @@ var _latest := {}
 
 func exists() -> bool:
 	return plugin != null and not plugin.cameras().is_empty()
+
+
+func has_wide() -> bool:
+	return exists() and plugin.cameras().values()[0].get("widest", "") != ""
 
 
 func is_on() -> bool:
@@ -54,7 +67,9 @@ func run(flipped := false) -> void:
 	if not plugin.isCameraOpen():
 		if Time.get_ticks_msec() - _tried_at >= RETRY_MS:
 			_tried_at = Time.get_ticks_msec()
-			error = plugin.openCamera(plugin.cameras().keys()[0])  # the main one comes first
+			var cameras: Dictionary = plugin.cameras()
+			var id: String = cameras.keys()[0]  # the main one comes first
+			error = plugin.openCamera(id, cameras[id].get("widest", "") if wide else "")
 			if error != "":
 				message = error
 		return

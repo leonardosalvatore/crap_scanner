@@ -215,7 +215,8 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
     @Volatile private var camera: PhoneCamera? = null
     @Volatile private var asking = false
 
-    // The cameras on the back: id -> {focal, wide (degrees), parts (those behind it, separated by spaces)}
+    // The cameras on the back: id -> {focal, wide (degrees), widest (the part of it that sees
+    // clearly more, or ""), widest_wide}
     @UsedByGodot
     fun cameras(): Dictionary {
         val out = Dictionary()
@@ -224,9 +225,13 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
             for (id in manager.cameraIdList) {
                 val it = manager.getCameraCharacteristics(id)
                 if (it.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_BACK) continue
-                out[id] = describe(it)
-                if (android.os.Build.VERSION.SDK_INT >= 28) (out[id] as Dictionary)["parts"] = it.physicalCameraIds
-                    .map { part -> "$part: ${describe(manager.getCameraCharacteristics(part))["wide"]} degrees" }.joinToString(", ")
+                val about = describe(it)
+                val parts = if (android.os.Build.VERSION.SDK_INT >= 28) it.physicalCameraIds else emptySet()
+                val widest = parts.associateWith { part -> describe(manager.getCameraCharacteristics(part))["wide"] as Int }
+                    .filterValues { wide -> wide > about["wide"] as Int + 10 }.maxByOrNull { part -> part.value }
+                about["widest"] = widest?.key ?: ""
+                about["widest_wide"] = widest?.value ?: 0
+                out[id] = about
             }
         } catch (e: Exception) { Log.w(TAG, "cannot list the cameras", e) }
         return out
@@ -259,9 +264,9 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
 
     // Returns "" or what is wrong. Later on cameraError() tells.
     @UsedByGodot
-    fun openCamera(id: String): String = try {
+    fun openCamera(id: String, part: String): String = try {
         closeCamera()
-        PhoneCamera(context!!, id, ::displayDegrees).also { camera = it }.start()
+        PhoneCamera(context!!, id, part, ::displayDegrees).also { camera = it }.start()
         ""
     } catch (e: Exception) {
         Log.w(TAG, "cannot open the camera", e)
