@@ -17,7 +17,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	for name in ["surface", "net", "dots", "voxels", "legend"]:
+	for name in ["surface", "net", "dots", "voxels", "fill", "legend"]:
 		var uniforms: Array = load("res://scripts/%s.gdshader" % name).get_shader_uniform_list()
 		check(not uniforms.is_empty(), name + " shader compiles")
 	var cloud = load("res://scripts/cloud.gd").new()
@@ -68,6 +68,7 @@ func _run() -> void:
 		print("  legend: ", cloud.legend())
 	while cloud._surface.is_busy():
 		await process_frame
+	cloud.set_colour_mode(cloud.Colour.NONE)
 	var net: Node = cloud._surface._meshes.values()[0].get_child(0)
 	cloud.show_net(false)
 	check(net.visible, "without colours the net shows even when it is switched off")

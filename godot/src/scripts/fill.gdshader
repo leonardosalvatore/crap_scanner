@@ -80,7 +80,7 @@ void vertex() {
 		POSITION = PROJECTION_MATRIX * vec4(VERTEX, 1.0);
 		vec3 n = mix(point_at(a, 3).rgb, point_at(b, 3).rgb, t) * 2.0 - 1.0;
 		vec3 seen = mix(point_at(a, 4).rgb, point_at(b, 4).rgb, t);
-		tint = colour_of(at.y, seen.x, seen.y, seen.z, normalize(n + vec3(0.0, 0.0001, 0.0)));
+		tint = colour_of(at, size, seen.x, seen.y, seen.z, normalize(n + vec3(0.0, 0.0001, 0.0)));
 	}
 }
 

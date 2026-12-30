@@ -117,6 +117,45 @@ static func scenery() -> Array:
 	]
 
 
+# The colour of the hall at a point on one of its surfaces, light included. Large patterns, as the
+# SR18's rows are 14 cm apart at 3 m already. sim holds the hall.
+static func paint(sim, p: Vector3) -> Color:
+	const COLOURS: Array[Color] = [Color(0.85, 0.2, 0.15), Color(0.15, 0.45, 0.85), Color(0.95, 0.75, 0.1),
+		Color(0.2, 0.65, 0.3), Color(0.6, 0.3, 0.75), Color(0.1, 0.65, 0.7)]
+	const WHITE := Color(0.92, 0.9, 0.85)
+	var which := -1
+	var nearest: float = 0.03
+	for i in sim.objects.size():
+		var d := absf(sim.obj_sdf(sim.objects[i], p))
+		if d < nearest:
+			nearest = d
+			which = i
+	var out: Color
+	if which < 0:
+		if p.y < sim.room.position.y + 0.1:
+			out = Color(0.62, 0.45, 0.3) if (floori(p.x / 1.5) + floori(p.z / 1.5)) % 2 == 0 else Color(0.45, 0.31, 0.2)
+		elif p.y > sim.room.end.y - 0.1:
+			out = Color(0.75, 0.8, 0.85)
+		else:  # walls: blue below, light above, with a door now and then
+			var along := p.x + p.z
+			out = Color(0.35, 0.5, 0.62) if p.y < 1.0 else Color(0.85, 0.8, 0.68)
+			if p.y < 3.0 and fposmod(along, 9.0) < 2.5:
+				out = Color(0.5, 0.2, 0.15)
+	else:
+		var o: Dictionary = sim.objects[which]
+		var l: Vector3 = sim.basis_of(o).inverse() * (p - o.center)
+		var c := COLOURS[which % COLOURS.size()]
+		match o.type:
+			"sphere":  # a beach ball
+				out = c if int((atan2(l.x, l.z) / TAU + 0.5) * 6) % 2 == 0 else WHITE
+			"cylinder":  # bands
+				out = c if posmod(floori(l.y / 0.5), 2) == 0 else WHITE
+			_:  # a different half on each side of the middle, and a white top quarter
+				out = WHITE if l.y > o.size.y * 0.25 else (c if l.x < 0 else COLOURS[(which + 2) % COLOURS.size()])
+	var light: float = 0.8 + 0.2 * sim.grad(p).dot(Vector3(-0.4, 0.8, -0.45))
+	return Color(out.r * light, out.g * light, out.b * light)
+
+
 # The scanner's own point format, see protocol.gd.
 static func pack(sim, at: int, c: int) -> PackedByteArray:
 	var b := PackedByteArray()

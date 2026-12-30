@@ -36,6 +36,7 @@ const FAULT_LEVELS := {1: "warning", 2: "SHUT DOWN", 3: "standby"}
 var _port = _new_port(Sensors.NOVA20)
 var _sensor := Sensors.NOVA20
 var _demo := false  # the SR18 is the simulated one
+var _demo_camera: DemoCamera = null
 var _options := SR18_DEFAULTS.duplicate()  # of the SR18
 var _state := {}  # the last STATE frame of the SR18
 var _message := ""  # what the SR18's helper last said
@@ -255,7 +256,16 @@ func select_sensor(choice: int) -> void:
 	%VoxelList.disabled = _options["latest"] != 0
 	%LatestButton.disabled = sensor != Sensors.SR18
 	%LatestButton.set_pressed_no_signal(sensor == Sensors.SR18 and _options["latest"] != 0)
-	_on_render_selected(Sensors.ALL[sensor]["render"])
+	_on_render_selected(cloud.Render.VOXELS if _demo else Sensors.ALL[sensor]["render"])
+	# So far only the demo has a camera.
+	colour_buttons[cloud.Colour.CAMERA].visible = _demo
+	if _demo:
+		if _demo_camera == null:
+			_demo_camera = DemoCamera.new()
+		cloud.show_picture(_demo_camera.picture([]), _demo_camera.view.to_picture(_options["flip"] != 0))
+		_on_colour_selected(cloud.Colour.CAMERA)
+	elif cloud.colour_mode == cloud.Colour.CAMERA:
+		_on_colour_selected(cloud.Colour.HEIGHT)
 	refresh_ports()
 	_save()
 
@@ -509,7 +519,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_R:
 			_on_render_selected((cloud.render_mode + 1) % render_buttons.size())
 		KEY_C:
-			_on_colour_selected((cloud.colour_mode + 1) % colour_buttons.size())
+			var next: int = (cloud.colour_mode + 1) % colour_buttons.size()
+			_on_colour_selected(next if colour_buttons[next].visible else 0)
 
 
 func _on_reset_view_pressed() -> void:
@@ -542,7 +553,7 @@ func _process(delta: float) -> void:
 
 func _read_frames(last := false) -> void:
 	if _proto.pipe:
-		_decoder.feed(_proto, _port.take())
+		_decoder.feed(_proto, _port.take(), _add_picture.bind(_options["flip"] != 0) if _demo else Callable())
 		for frame in _decoder.take(_proto, last):
 			_handle_frame(frame[0], frame[1])
 	else:
@@ -552,6 +563,13 @@ func _read_frames(last := false) -> void:
 		_recorder.commit()
 		if not _recorder.is_recording():  # it gave up
 			_recording_ended()
+
+
+# Runs on the decoder's thread.
+func _add_picture(pkt: Dictionary, flipped: bool) -> void:
+	if pkt["type"] == NovaProtocol.TURN:
+		pkt["picture"] = _demo_camera.picture(pkt["pos"], flipped)
+		pkt["to_picture"] = _demo_camera.view.to_picture(flipped)
 
 
 func _handle_frames() -> void:
@@ -625,6 +643,8 @@ func _handle(pkt: Dictionary) -> void:
 			_rate_count += n
 			_last_frame_ms = Time.get_ticks_msec()
 		NovaProtocol.TURN:
+			if pkt.has("picture"):
+				cloud.show_picture(pkt["picture"], pkt["to_picture"])
 			cloud.show_turn(pkt)
 			_rate_count += pkt["count"]
 			_last_frame_ms = Time.get_ticks_msec()

@@ -13,13 +13,14 @@ const POINT_FRAMES := 8
 var _thread: Thread = null
 var _mutex := Mutex.new()  # for everything below
 var _work := Semaphore.new()
-var _todo: Array[Array] = []  # [protocol, bytes]
+var _todo: Array[Array] = []  # [protocol, bytes, prepare]
 var _done: Array[Array] = []  # [protocol, packet, the frame as it came]
 var _busy := false
 var _quit := false
 
 
-func feed(proto: NovaProtocol, bytes: PackedByteArray) -> void:
+# prepare is called on the thread with each packet, to add to it what else takes long.
+func feed(proto: NovaProtocol, bytes: PackedByteArray, prepare := Callable()) -> void:
 	if bytes.is_empty():
 		return
 	if _thread == null:
@@ -27,7 +28,7 @@ func feed(proto: NovaProtocol, bytes: PackedByteArray) -> void:
 		_thread = Thread.new()
 		_thread.start(_loop)
 	_mutex.lock()
-	_todo.append([proto, bytes])
+	_todo.append([proto, bytes, prepare])
 	_mutex.unlock()
 	_work.post()
 
@@ -91,6 +92,8 @@ func _loop() -> void:
 			var pkt := proto.next()
 			if pkt.is_empty():
 				break
+			if job[2].is_valid():
+				job[2].call(pkt)
 			got.append([proto, pkt, proto.raw])
 		_mutex.lock()
 		_done.append_array(got)

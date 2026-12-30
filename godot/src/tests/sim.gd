@@ -69,10 +69,10 @@ static func obj_sdf(o: Dictionary, p: Vector3) -> float:
 			return minf(maxf(b.x, maxf(b.y, b.z)), 0) + b.max(Vector3.ZERO).length()
 
 
-func cast(dir: Vector3) -> float:
+func cast(dir: Vector3, from := ORIGIN) -> float:
 	var t := 0.0
 	for i in 200:
-		var d := sdf(ORIGIN + dir * t)
+		var d := sdf(from + dir * t)
 		if d < 0.0005:
 			return t
 		t += d

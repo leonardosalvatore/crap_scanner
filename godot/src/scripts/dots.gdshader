@@ -9,7 +9,7 @@ varying flat vec3 tint;
 
 void vertex() {
 	POINT_SIZE = 3.0;
-	tint = colour_of(MODEL_MATRIX[3].y, INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.y, INSTANCE_CUSTOM.z,
+	tint = colour_of(MODEL_MATRIX[3].xyz, MODEL_MATRIX[1].y, INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.y, INSTANCE_CUSTOM.z,
 		normalize(COLOR.rgb * 2.0 - 1.0));
 }
 

@@ -11,7 +11,7 @@ const MAX_POINTS := 400000
 const MAX_POINTS_ANDROID := 200000  # 400,000 voxels crashed the graphics driver of a Pixel 6a
 
 enum Render { DOTS, VOXELS, SURFACE }
-enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE, NONE }  # as in palette.gdshaderinc
+enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE, NONE, CAMERA }  # as in palette.gdshaderinc
 
 const FLOATS := 20  # per instance in a MultiMesh: 12 of the transform, 4 of the colour, 4 of ours
 const FILL_STEPS := 12  # cubes that fit between two rows of a turn, as in fill.gdshader
@@ -57,6 +57,7 @@ var _fill_mat := ShaderMaterial.new()
 var _filling := true
 var _surface := preload("res://scripts/surface.gd").new()
 var _surfaced := 0  # points handed to the surface so far
+var _picture: ImageTexture = null
 var beams := true  # the sensor's beams end on the surface, so that it is needed even while hidden
 
 
@@ -348,6 +349,7 @@ func _reset_scales() -> void:
 		Colour.REFLECTIVITY: Vector2(0, 255),
 		Colour.COVERAGE: Vector2(0, FULL_PASSES),
 		Colour.NONE: Vector2(0, 1),
+		Colour.CAMERA: Vector2(0, 1),
 	}
 	_shown = _scales.duplicate()
 	_nearest = INF
@@ -411,9 +413,25 @@ static func _ends(v: PackedFloat32Array, low: float, high: float, apart: float) 
 	return Vector2(a - more, b + more)
 
 
+func _materials() -> Array:
+	return [_dots_mat, _voxels_mat, _fill_mat] + _surface.materials()
+
+
+# What the camera sees from now on. It needs mipmaps. to_picture as in CameraView.
+func show_picture(image: Image, to_picture: Transform3D) -> void:
+	if _picture == null:
+		_picture = ImageTexture.create_from_image(image)
+	else:
+		_picture.update(image)
+	for mat: ShaderMaterial in _materials():
+		mat.set_shader_parameter("picture", _picture)
+		mat.set_shader_parameter("to_picture", to_picture)
+		mat.set_shader_parameter("picture_focal_px", CameraView.FOCAL_PX)
+
+
 func _update_colour() -> void:
 	var ends: Vector2 = _shown[colour_mode]
-	for mat: ShaderMaterial in [_dots_mat, _voxels_mat, _fill_mat] + _surface.materials():
+	for mat: ShaderMaterial in _materials():
 		mat.set_shader_parameter("mode", colour_mode)
 		mat.set_shader_parameter("lo", ends.x)
 		mat.set_shader_parameter("hi", ends.y)
@@ -434,6 +452,8 @@ func legend() -> PackedStringArray:
 			return ["scan again", "done"]
 		Colour.NONE:
 			return ["no colours: the surface shows only its net"]
+		Colour.CAMERA:
+			return ["real colours, grey where the camera does not look"]
 	return ["grey floor, darker ceiling, walls by direction"]
 
 

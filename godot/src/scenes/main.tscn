@@ -497,6 +497,15 @@ toggle_mode = true
 button_group = SubResource("Colour_group")
 text = "None"
 
+[node name="Camera" type="Button" parent="UI/Screen/Panel/Scroll/Margin/Box/ColourGrid"]
+visible = false
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_pressed_color = Color(0.45, 0.9, 1, 1)
+toggle_mode = true
+button_group = SubResource("Colour_group")
+text = "Camera"
+
 [node name="LegendStrip" type="ColorRect" parent="UI/Screen/Panel/Scroll/Margin/Box"]
 unique_name_in_owner = true
 material = SubResource("Legend_mat")

@@ -6,6 +6,7 @@ const int SURFACE = 2;
 const int REFLECTIVITY = 3;
 const int COVERAGE = 4;
 const int NONE = 5;
+const int CAMERA = 6;
 
 const float DISTANCE_STEPS = 16.0;
 const float DISTANCE_WIDENING = 1.5;  // 1 makes all steps equally wide, more keeps the near ones finer
