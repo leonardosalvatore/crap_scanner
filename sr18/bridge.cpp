@@ -9,6 +9,7 @@
 //
 // The SDK is Benewake's own, from https://github.com/BenewakeTechnology/SR18. All this ever asks
 // of the sensor is to start, to restart and to hand over its angle file: nothing that is stored.
+#include "bridge.h"
 #include "sr18_lidar_driver.h"
 #include "turn.h"
 
@@ -100,12 +101,15 @@ void say(bool error, const std::string& text) {
 // ---- in
 class Commands {
 public:
+    explicit Commands(int fd) : fd_(fd) {}
+    ~Commands() { shut(); }
+    void shut() { if (fd_ >= 0) close(fd_); fd_ = -1; }
     // The complete lines that have arrived, waiting no longer than this for some
     std::vector<std::string> take(int wait_ms) {
-        pollfd p{0, POLLIN, 0};
+        pollfd p{fd_, POLLIN, 0};
         if (open_ && poll(&p, 1, wait_ms) > 0) {
             char buf[512];
-            const ssize_t n = read(0, buf, sizeof buf);
+            const ssize_t n = read(fd_, buf, sizeof buf);
             if (n > 0) text_.append(buf, (size_t)n);
             else if (n == 0) open_ = false;
         }
@@ -116,6 +120,7 @@ public:
         return lines;
     }
 private:
+    int fd_;
     std::string text_;
     bool open_ = true;
 };
@@ -334,33 +339,24 @@ private:
     Clock::time_point next_ = Clock::now();
 };
 
-}  // namespace
-
-int main(int argc, char** argv) {
-    // The SDK must never write among the frames, so they get stdout's place to themselves.
-    out_fd = dup(1);
-    dup2(2, 1);
-    std::signal(SIGPIPE, SIG_IGN);
-    std::signal(SIGTERM, on_signal);
-    std::signal(SIGINT, on_signal);
-
+int run(const std::vector<std::string>& args, Commands& commands, std::unique_ptr<sr18::ISerial> rx,
+        std::unique_ptr<sr18::ISerial> tx, const std::function<bool()>& plugged) {
     Options o;
-    for (int i = 1; i + 1 < argc; i += 2) {
-        const std::string name = argv[i];
-        if (name == "--rx") o.rx = argv[i + 1];
-        else if (name == "--tx") o.tx = argv[i + 1];
-        else if (name == "--sim") o.sim = argv[i + 1];
-        else if (name.rfind("--", 0) != 0 || !set_option(o, name.substr(2), argv[i + 1])) {
-            std::fprintf(stderr, "bad option %s %s\n", argv[i], argv[i + 1]);
+    for (size_t i = 0; i + 1 < args.size(); i += 2) {
+        const std::string& name = args[i];
+        if (name == "--rx") o.rx = args[i + 1];
+        else if (name == "--tx") o.tx = args[i + 1];
+        else if (name == "--sim") o.sim = args[i + 1];
+        else if (name.rfind("--", 0) != 0 || !set_option(o, name.substr(2), args[i + 1])) {
+            std::fprintf(stderr, "bad option %s %s\n", name.c_str(), args[i + 1].c_str());
             return 2;
         }
     }
-    if (o.sim.empty() && (o.rx.empty() || o.tx.empty())) {
-        std::fprintf(stderr, "usage: %s --rx PORT --tx PORT, and options, see bridge.cpp\n", argv[0]);
+    if (o.sim.empty() && !rx && (o.rx.empty() || o.tx.empty())) {
+        std::fprintf(stderr, "usage: sr18_bridge --rx PORT --tx PORT, and options, see bridge.cpp\n");
         return 2;
     }
 
-    Commands commands;
     Simulation simulation;
     std::unique_ptr<benewake::SR18Lidar> lidar;
     const auto begun = Clock::now();
@@ -371,8 +367,11 @@ int main(int argc, char** argv) {
             return 1;
         }
     } else {
-        if (!hold_ports(o, commands)) return 1;
-        lidar = std::make_unique<benewake::SR18Lidar>(o.rx, o.tx);
+        if (rx) lidar = std::make_unique<benewake::SR18Lidar>(rx.release(), tx.release());
+        else {
+            if (!hold_ports(o, commands)) return 1;
+            lidar = std::make_unique<benewake::SR18Lidar>(o.rx, o.tx);
+        }
         lidar->registFaultCallback(on_fault, nullptr);
         say(false, "Starting the SR18");
         if (!lidar->start()) {
@@ -450,10 +449,11 @@ int main(int argc, char** argv) {
         }
         if (Clock::now() - last_turn > std::chrono::seconds(3)) {
             hits = 0;
-            if (access(o.rx.c_str(), F_OK) != 0) {
+            if (plugged ? !plugged() : access(o.rx.c_str(), F_OK) != 0) {
                 // Without its port the SDK can only wait, so leave without saying goodbye.
                 say(true, "The SR18's adapter was unplugged");
-                _exit(1);
+                if (!plugged) _exit(1);
+                return 1;
             }
             if (!silent) say(false, "The SR18 sends nothing. Check its power supply, and that the motor spins.");
             silent = true;
@@ -466,8 +466,37 @@ int main(int argc, char** argv) {
     // The viewer need not wait for the sensor to stop.
     close(out_fd);
     out_fd = -1;
-    close(0);
+    commands.shut();
     if (lidar) lidar->stop();
     std::fprintf(stderr, "[bridge] stopped after %d turns\n", turns);
     return 0;
 }
+
+}  // namespace
+
+int run_bridge(const std::vector<std::string>& args, int in, int out, sr18::ISerial* rx, sr18::ISerial* tx,
+               const std::function<bool()>& plugged) {
+    out_fd = out;
+    asked_to_quit = 0;
+    {
+        std::lock_guard<std::mutex> lock(faults.mutex);
+        faults.at = {};
+    }
+    Commands commands(in);
+    const int result = run(args, commands, std::unique_ptr<sr18::ISerial>(rx), std::unique_ptr<sr18::ISerial>(tx), plugged);
+    if (out_fd >= 0) close(out_fd);
+    out_fd = -1;
+    return result;
+}
+
+#ifndef SR18_LIBRARY
+int main(int argc, char** argv) {
+    // The SDK must never write among the frames, so they get stdout's place to themselves.
+    const int out = dup(1);
+    dup2(2, 1);
+    std::signal(SIGPIPE, SIG_IGN);
+    std::signal(SIGTERM, on_signal);
+    std::signal(SIGINT, on_signal);
+    return run_bridge(std::vector<std::string>(argv + 1, argv + argc), 0, out, nullptr, nullptr, nullptr);
+}
+#endif

@@ -191,15 +191,15 @@ func _set_up_recordings(saved: ConfigFile) -> void:
 
 # All of these have the same methods.
 static func _new_port(sensor: int) -> RefCounted:
-	if sensor == Sensors.SR18:
-		return Sr18Port.new()
-	return UsbPort.new() if OS.has_feature("android") else SerialPort.new()
+	if OS.has_feature("android"):
+		return Sr18UsbPort.new() if sensor == Sensors.SR18 else UsbPort.new()
+	return Sr18Port.new() if sensor == Sensors.SR18 else SerialPort.new()
 
 
 static func _list_ports(sensor: int) -> Array[Dictionary]:
-	if sensor == Sensors.SR18:
-		return Sr18Port.list()
-	return UsbPort.list() if OS.has_feature("android") else SerialPort.list()
+	if OS.has_feature("android"):
+		return Sr18UsbPort.list() if sensor == Sensors.SR18 else UsbPort.list()
+	return Sr18Port.list() if sensor == Sensors.SR18 else SerialPort.list()
 
 
 # Changes to another sensor: drops the connection and the cloud, which is the other one's.
@@ -611,7 +611,7 @@ func _update_status() -> void:
 			lines.append("[color=#ff8080]%s[/color]" % (_message if _failed else "scanner disconnected"))
 		else:
 			lines.append("[color=#909090]not connected[/color]")
-		if _sensor == Sensors.SR18 and not Sr18Port.is_built():
+		if _sensor == Sensors.SR18 and not OS.has_feature("android") and not Sr18Port.is_built():
 			lines.append("[color=#ffc040]The SR18 helper is not built. Close the viewer and run ./run.sh.[/color]")
 		elif _sensor == Sensors.SR18 and _ports.is_empty():
 			lines.append("[color=#707070]No SR18 adapter found. Plug it in, then Refresh.[/color]")

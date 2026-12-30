@@ -15,6 +15,7 @@
 /godot/src/addons/usb_serial/*.aar
 /android/usb_serial/.gradle/
 /android/usb_serial/.kotlin/
+/android/usb_serial/.cxx/
 
 # Build output
 build/

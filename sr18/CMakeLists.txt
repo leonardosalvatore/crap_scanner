@@ -13,6 +13,7 @@ target_compile_definitions(sr18_sdk PUBLIC SR18_CRC_ALIGN4=1)  # as the SDK's ow
 target_link_libraries(sr18_sdk PUBLIC Threads::Threads)
 
 add_executable(sr18_bridge bridge.cpp)
+target_include_directories(sr18_bridge PRIVATE sdk/src)
 target_compile_options(sr18_bridge PRIVATE -Wall -Wextra)
 target_link_libraries(sr18_bridge PRIVATE sr18_sdk)
 

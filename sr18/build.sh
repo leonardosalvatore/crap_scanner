@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 BIN=build/sr18_bridge
-if [ -x "$BIN" ] && [ -z "$(find bridge.cpp turn.h test_turn.cpp CMakeLists.txt get_sdk.sh -newer "$BIN")" ]; then
+if [ -x "$BIN" ] && [ -z "$(find bridge.cpp bridge.h turn.h test_turn.cpp CMakeLists.txt get_sdk.sh -newer "$BIN")" ]; then
   exit 0
 fi
 for t in cmake g++; do

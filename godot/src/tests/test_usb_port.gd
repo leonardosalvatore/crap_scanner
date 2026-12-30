@@ -26,6 +26,9 @@ class Pretend:
 	func open(name: String, index: int, baud: int) -> int:
 		opened = [name, index, baud]
 		return 7 if works else 0
+	func openSr18(name: String, args: PackedStringArray, _log: String) -> int:
+		opened = [name, args]
+		return 7 if works else 0
 	func error() -> String: return "no luck"
 	func isAlive(id: int) -> bool: return id == 7 and plugged
 	func take(_id: int) -> PackedByteArray:
@@ -69,6 +72,28 @@ func _initialize() -> void:
 	port.close()
 	usb.works = false
 	check(port.open(DEV + "#0") == "no luck" and not port.is_open(), "passes on why a port does not open")
+	usb.works = true
+	usb.sent = ""
+	found = Sr18UsbPort.list(usb)
+	check(found.size() == 1 and found[0]["path"] == DEV, "finds the SR18's adapter")
+	var sr18 := Sr18UsbPort.new()
+	sr18.plugin = usb
+	sr18.options = {"range": 50}
+	usb.allowed = false
+	usb.opened = []
+	sr18.open(DEV)
+	sr18.set_option("range", 20)
+	check(usb.opened.is_empty() and sr18.is_open(), "waits for the user as well")
+	usb.allowed = true
+	sr18.take()
+	check(usb.opened == [DEV, PackedStringArray(["--range", "20"])], "then starts with the options chosen by then")
+	sr18.set_option("fill", 1)
+	check(usb.sent == "fill 1\n", "and passes on changes")
+	sr18.close()
+	check(sr18.launch(["--sim", "x"]) == "" and usb.opened == ["", PackedStringArray(["--sim", "x", "--range", "20", "--fill", "1"])]
+		and sr18.is_alive(), "simulates without a device")
+	sr18.close()
+
 	# What usb_test.gd counts: packets 65534, 65535, 0, 3 with another kind in between
 	var raw := PackedByteArray([1, 2, 3])
 	for number: int in [65534, 65535, -1, 0, 3, 4]:

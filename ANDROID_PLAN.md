@@ -35,7 +35,12 @@
    - `usb_port.gd` has the same methods as `SerialPort`, and the NOVA 20 already uses it on Android. That is most of step 5, but not tried with the scanner yet.
    - Debugging over Wi-Fi: `./android.sh --wifi`, once, with the cable still in.
    - `./android.sh --usb-test` listens to the SR18 and counts what is missing. **Measured: 268 kB/s for 20 seconds, 60,044 packets with points, none missing.** The SR18 sent them without a start command.
-4. **SR18 live.** `bridge.cpp` and Benewake's SDK become a library inside the app, which gets the plugin's ports: the SDK can be handed its own. Decoding a turn moves to a thread. With **Latest turn only** off, points take 7 ms per 1,000 to add, so they are spread over several frames.
+4. **SR18 live. Works**, checked by Leonardo with the real sensor.
+   - `bridge.cpp` and Benewake's SDK are a library in the plugin. The SDK's code is unchanged: it is handed pipes that the plugin fills from the USB ports.
+   - `sr18_usb_port.gd` has the same methods as `Sr18Port`. `./android.sh --sim sr18` simulates one.
+   - `./android.sh --live` connects and prints how it does. **Measured, 12 s per view: 55-58 frames per second, 5 turns per second, no data lost.** The SDK needs about a third of one processor core.
+   - Still to do: nearly every turn makes one frame late, by up to 50 ms. Find out whether decoding or handing it to the graphics chip takes the time, and move what can be moved to a thread.
+   - Still to do: try **Latest turn only** off. Points take 7 ms per 1,000 to add, so they may have to be spread over several frames.
 5. **NOVA 20 live.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
 6. **Touch and layout.** Bigger buttons, and a panel that folds away.
 7. **Everyday use.** The screen stays on while connected, the sensor stops when the app goes to the background, and settings are kept.
@@ -48,7 +53,7 @@
 
 ## Risks
 - **Heat:** the measurements last about a minute. A phone slows down when it gets hot, so step 8 tests for longer.
-- **SR18 speed:** the phone reads the data port without loss for 20 seconds with nothing else to do. Still open: the same while drawing, and the SDK's own processor time.
+- **SR18 over a longer time:** so far no loss while drawing, but only for about 40 seconds. Step 8 tests ten minutes.
 - **USB cable:** the first one gave no connection at all, a second one works.
 - **Power:** the SR18 keeps its own 12-16 V supply. The phone may have to power the NOVA 20 scanner, which drains its battery.
 - **SDK licence:** I found none, so keep an app with the SDK inside on your own devices until Benewake agrees to more.

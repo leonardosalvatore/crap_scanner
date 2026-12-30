@@ -16,6 +16,7 @@ import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.hoho.android.usbserial.util.SerialInputOutputManager
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import org.godotengine.godot.Dictionary
@@ -30,29 +31,67 @@ private const val READS = 8
 private const val READ_BYTES = 16 * 1024
 private const val MAX_WAITING = 8 shl 20  // bytes kept for a viewer that does not fetch them
 
-class UsbSerial(godot: Godot) : GodotPlugin(godot) {
-    private class Open(val port: UsbSerialPort) : SerialInputOutputManager.Listener {
-        val manager = SerialInputOutputManager(port, this)
-        private val inbox = ByteArrayOutputStream()
-        @Volatile var alive = true
-        @Volatile var lost = 0L
+// What the viewer talks to by number: a port, or the SR18's helper.
+interface Link {
+    val alive: Boolean
+    val lost: Long
+    fun take(): ByteArray
+    fun send(bytes: ByteArray): Boolean
+    fun close()
+}
 
-        override fun onNewData(data: ByteArray) {
-            synchronized(inbox) {
-                if (inbox.size() + data.size > MAX_WAITING) lost += data.size else inbox.write(data)
-            }
-        }
+class Port(private val port: UsbSerialPort) : Link, SerialInputOutputManager.Listener {
+    private val manager = SerialInputOutputManager(port, this)
+    private val inbox = ByteArrayOutputStream()
+    private var onward: OutputStream? = null
+    @Volatile override var alive = true
+    @Volatile override var lost = 0L
 
-        // Unplugging ends up here.
-        override fun onRunError(e: Exception) {
-            Log.i(TAG, "port ended: $e")
-            alive = false
-        }
-
-        fun take(): ByteArray = synchronized(inbox) { inbox.toByteArray().also { inbox.reset() } }
+    fun start() {
+        manager.readBufferSize = READ_BYTES
+        manager.setReadQueue(READS)
+        manager.start()
     }
 
-    private val ports = ConcurrentHashMap<Int, Open>()
+    // Everything goes there from here on, instead of waiting for take(). Closed when the port ends.
+    fun forward(to: OutputStream) = synchronized(inbox) { onward = to }
+
+    override fun onNewData(data: ByteArray) {
+        synchronized(inbox) {
+            val to = onward
+            if (to != null) {
+                try { to.write(data) } catch (e: Exception) { lost += data.size }
+            } else if (inbox.size() + data.size > MAX_WAITING) lost += data.size
+            else inbox.write(data)
+        }
+    }
+
+    // Unplugging ends up here.
+    override fun onRunError(e: Exception) {
+        Log.i(TAG, "port ended: $e")
+        alive = false
+        endOnward()
+    }
+
+    private fun endOnward() = try { onward?.close() } catch (_: Exception) {}
+
+    override fun take(): ByteArray = synchronized(inbox) { inbox.toByteArray().also { inbox.reset() } }
+
+    override fun send(bytes: ByteArray): Boolean = try { port.write(bytes, WRITE_MS); true } catch (e: Exception) {
+        Log.w(TAG, "cannot write", e)
+        false
+    }
+
+    override fun close() {
+        manager.listener = null
+        manager.stop()
+        endOnward()
+        try { port.close() } catch (_: Exception) {}
+    }
+}
+
+class UsbSerial(godot: Godot) : GodotPlugin(godot) {
+    private val ports = ConcurrentHashMap<Int, Link>()
     private val next = AtomicInteger(1)
     @Volatile private var error = ""
 
@@ -98,31 +137,47 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
 
     // Returns the number to use for the port from here on, or 0. Then error() says why.
     @UsedByGodot
-    fun open(name: String, index: Int, baud: Int): Int {
-        var port: UsbSerialPort? = null
+    fun open(name: String, index: Int, baud: Int): Int = numbered {
+        openPort(name, index, baud).also { it.start() }
+    }
+
+    // The same for the SR18's helper with these arguments, on the adapter of that name, or on none for
+    // a simulation. It logs to a file.
+    @UsedByGodot
+    fun openSr18(name: String, args: Array<String>, log: String): Int = numbered {
+        if (name == "") Sr18(args, null, null, log)
+        else {
+            val data = openPort(name, 1, 3125000)
+            val commands = try { openPort(name, 0, 9600) } catch (e: Exception) { data.close(); throw e }
+            Sr18(args, data, commands, log).also { data.start() }
+        }
+    }
+
+    private fun numbered(open: () -> Link): Int = try {
+        val link = open()
+        error = ""
+        next.getAndIncrement().also { ports[it] = link }
+    } catch (e: Exception) {
+        Log.w(TAG, "cannot open", e)
+        error = e.message ?: e.toString()
+        0
+    }
+
+    private fun openPort(name: String, index: Int, baud: Int): Port {
+        val device = usb().deviceList[name] ?: throw Exception("the device is not plugged in")
+        val port = driver(device)?.ports?.getOrNull(index) ?: throw Exception("the device has no such port")
+        val connection = usb().openDevice(device) ?: throw Exception("Android does not allow it")
         try {
-            val device = usb().deviceList[name] ?: throw Exception("the device is not plugged in")
-            port = driver(device)?.ports?.getOrNull(index) ?: throw Exception("the device has no such port")
-            val connection = usb().openDevice(device) ?: throw Exception("Android does not allow it")
-            try { port.open(connection) } catch (e: Exception) { connection.close(); throw e }
+            port.open(connection)
             port.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
             // As Linux does when it opens a port. Some adapters send nothing without. DTR goes first:
             // RTS on its own would reset an ESP32.
             try { port.dtr = true; port.rts = true } catch (e: Exception) { Log.w(TAG, "no DTR or RTS: $e") }
-            val open = Open(port)
-            open.manager.readBufferSize = READ_BYTES
-            open.manager.setReadQueue(READS)
-            open.manager.start()
-            val id = next.getAndIncrement()
-            ports[id] = open
-            error = ""
-            return id
         } catch (e: Exception) {
-            Log.w(TAG, "cannot open $name port $index at $baud", e)
-            error = e.message ?: e.toString()
-            try { port?.close() } catch (_: Exception) {}
-            return 0
+            try { port.close() } catch (_: Exception) { connection.close() }
+            throw e
         }
+        return Port(port)
     }
 
     @UsedByGodot
@@ -140,20 +195,11 @@ class UsbSerial(godot: Godot) : GodotPlugin(godot) {
     fun lost(id: Int): Long = ports[id]?.lost ?: 0
 
     @UsedByGodot
-    fun send(id: Int, data: ByteArray): Boolean {
-        val open = ports[id] ?: return false
-        return try { open.port.write(data, WRITE_MS); true } catch (e: Exception) {
-            Log.w(TAG, "cannot write", e)
-            false
-        }
-    }
+    fun send(id: Int, data: ByteArray): Boolean = ports[id]?.send(data) ?: false
 
     @UsedByGodot
     fun close(id: Int) {
-        val open = ports.remove(id) ?: return
-        open.manager.listener = null
-        open.manager.stop()
-        try { open.port.close() } catch (_: Exception) {}
+        ports.remove(id)?.close()
     }
 
     override fun onMainDestroy() {

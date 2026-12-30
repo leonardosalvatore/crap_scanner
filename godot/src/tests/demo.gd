@@ -18,7 +18,7 @@ func _run() -> void:
 	root.add_child(m)
 	await process_frame
 	if OS.get_cmdline_user_args().has("sr18"):
-		await _run_sr18(m)
+		await play_sr18(self, m)
 		return
 	await play(self, m)
 
@@ -61,11 +61,11 @@ static func play(tree: SceneTree, m: Node) -> void:
 			await tree.process_frame
 
 
-func _run_sr18(m: Node) -> void:
+static func play_sr18(tree: SceneTree, m: Node) -> void:
 	m.select_sensor(Sensors.SR18)
-	root.title = "Simulated SR18 (preparing...)"
-	var file := await write_ranges(self)
-	root.title = "Simulated SR18"
+	tree.root.title = "Simulated SR18 (preparing...)"
+	var file := await write_ranges(tree)
+	tree.root.title = "Simulated SR18"
 	m._proto.pipe = true
 	var err: String = m._port.launch(["--sim", file])
 	if err:

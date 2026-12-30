@@ -4,6 +4,7 @@ extends Node
 const BENCH := "user://bench"  # put there by ./android.sh --bench, along with what it plays
 const SIM := "user://sim"  # put there by ./android.sh --sim
 const USB_TEST := "user://usb-test"  # and this by ./android.sh --usb-test
+const LIVE := "user://live"  # and this by ./android.sh --live
 const DP_PER_PX := 0.8  # the panel was made for a monitor, so somewhat smaller than Android's own units
 
 
@@ -22,7 +23,15 @@ func _ready() -> void:
 		print("USB serial devices: ", Engine.get_singleton("UsbSerial").list())
 	else:
 		push_error("the USB plugin is missing")
+	if FileAccess.file_exists(LIVE):
+		await get_tree().process_frame
+		await load("res://tests/live_test.gd").run(get_tree(), m)
+		return
 	if not FileAccess.file_exists(SIM):
 		return
 	await get_tree().process_frame
-	await load("res://tests/demo.gd").play(get_tree(), m)
+	var demo = load("res://tests/demo.gd")
+	if FileAccess.get_file_as_string(SIM).strip_edges() == "sr18":
+		await demo.play_sr18(get_tree(), m)
+	else:
+		await demo.play(get_tree(), m)

@@ -102,6 +102,10 @@ static func _device(port_path: String) -> String:
 	return port_path.get_slice("#", 0)
 
 
+func _open() -> int:
+	return plugin.open(_device(path), int(path.get_slice("#", 1)), BAUD)
+
+
 # Opens the port if the user has agreed by now.
 func _try() -> void:
 	if _id != 0 or _failed:
@@ -109,7 +113,7 @@ func _try() -> void:
 	if not plugin.isAllowed(_device(path)):
 		_failed = not plugin.isPlugged(_device(path)) or Time.get_ticks_msec() - _asked_at > ANSWER_MS
 		return
-	_id = plugin.open(_device(path), int(path.get_slice("#", 1)), BAUD)
+	_id = _open()
 	_failed = _id == 0
 	if _id != 0 and not _unsent.is_empty():
 		plugin.send(_id, _unsent)
