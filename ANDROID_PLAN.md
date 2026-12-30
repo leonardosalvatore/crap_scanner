@@ -1,0 +1,57 @@
+# The viewer on Android
+
+**Goal:** one app for a phone that shows the NOVA 20 or the SR18 live over a USB-C cable. The Linux viewer stays as it is.
+
+**Phone:** Pixel 6a, Android 17. Reworked on 30 December 2026, after measuring on it.
+
+## What the measurements say
+60 frames per second leaves 16.7 ms per frame. `./android.sh --bench` prints all of this again. "Before" is step 1, "now" is after step 2.
+
+| On screen | Graphics time before | Now | Frames per second before | Now |
+|---|---|---|---|---|
+| NOVA 20 surface, depth shading and glow | 8-9 ms | 8.5 ms | 60 | 60 |
+| Dots, 400,000 | 10-12 ms | 12 ms | 30-60 | 60 |
+| Voxels, 100,000 | 19-21 ms | 12 ms | 30 | 56 |
+| Voxels, 200,000 | 33-37 ms | 18 ms | 20-25 | 44 |
+| Voxels, 400,000 | **driver crashed** | 37 ms | - | 24 |
+| SR18 surface, depth shading and glow | 7 ms | 6 ms | 60 | 60 |
+| SR18 voxels, gaps filled | 23 ms | 9 ms | 30 | 60 |
+| The same with depth shading and glow | 26 ms | 14-15 ms | 30 | 46-54 |
+
+- **The number of cubes is what costs**, not the pixels. Depth shading and glow stay on.
+- **NOVA 20 on the processor is fine.** The surface takes in 2,000-2,400 points per second; the simulated scan brings about 120.
+- **SR18 on the processor:** taking in a turn needs 8-10 ms, five times a second. That can cost a frame, so it moves off the main thread.
+
+## Steps
+1. **App without a sensor. Done**, checked by Leonardo: look, sharpness, buttons and two fingers.
+2. **Lighter voxels. Done**, and Leonardo checked that Linux still looks right.
+   - The SR18 helper puts the lines that get cubes first, and only those are sent to the graphics chip.
+   - Only the three sides of a cube that face the camera are drawn.
+   - On Android at most 200,000 points are kept. Then the viewer says it is full.
+   - Godot no longer drops to 30 frames per second by itself after a hiccup.
+   - The aim of 14 ms with everything on was just missed. Sorting the lines by how many cubes they need could still save some.
+3. **USB plugin.** A small Kotlin plugin using `usb-serial-for-android`. It finds the sensor, asks permission, reads, writes, and notices unplugging. From here on installing and logs go over Wi-Fi: `./android.sh --wifi`, once, with the cable still in.
+4. **SR18 live.** `bridge.cpp` and Benewake's SDK become a library inside the app, with its serial code replaced by the plugin. Decoding a turn moves to a thread. With **Latest turn only** off, points take 7 ms per 1,000 to add, so they are spread over several frames.
+5. **NOVA 20 live.** A new port class with the same methods as `SerialPort`. The firmware stays the same.
+6. **Touch and layout.** Bigger buttons, and a panel that folds away.
+7. **Everyday use.** The screen stays on while connected, the sensor stops when the app goes to the background, and settings are kept.
+8. **Ten-minute test and README.** Frame time, lost data and heat, with each sensor.
+
+## Checks
+- All current tests still pass on Linux after every step, plus new ones for the Android port class with made-up data.
+- `./android.sh --bench` after every step that changes drawing.
+- On the phone I only read text. You judge the picture.
+
+## Risks
+- **Heat:** the measurements last about a minute. A phone slows down when it gets hot, so step 8 tests for longer.
+- **SR18 speed:** its data port runs at 3,125,000 baud. Only step 4 will prove that the phone keeps up. The SDK's own processor time is not measured yet either.
+- **Power:** the SR18 keeps its own 12-16 V supply. The phone may have to power the NOVA 20 scanner, which drains its battery.
+- **SDK licence:** I found none, so keep an app with the SDK inside on your own devices until Benewake agrees to more.
+
+## Decided
+- SR18 before NOVA 20: it is the one that will be connected to the phone.
+- Debugging over Wi-Fi once the sensor has the USB port. Phone and laptop are on the same network.
+- Landscape only to start with, unless Leonardo says otherwise.
+
+## Not included
+Play Store release, iPhone, Bluetooth or Wi-Fi to the sensor, and using the phone's own camera or motion sensors.

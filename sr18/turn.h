@@ -315,6 +315,7 @@ struct Picture {
     std::vector<float> pos, nrm, range, uv, uv2, instances;
     std::vector<int32_t> triangles, lines;
     std::vector<uint8_t> refl;
+    size_t down = 0;  // the first this many lines go from a point to the one below it
     float nearest = 0, furthest = 0;
 
     explicit Picture(const Turn& t) {
@@ -358,13 +359,15 @@ struct Picture {
             return std::fabs(nrm[3 * a + 1]) > 0.9f && std::fabs(nrm[3 * b + 1]) > 0.9f
                 && std::fabs(d.y) < 0.03f + 0.02f * d.len();
         };
+        std::vector<int32_t> others;
         std::vector<uint8_t> drawn(t.samples.size());  // which of a sample's three lines are
         auto line = [&](int which, int ch, int col, int a, int b) {
             uint8_t& d = drawn[(size_t)ch * cols + ((col % cols) + cols) % cols];
             if (d & which) return;
             d |= (uint8_t)which;
-            lines.push_back(a);
-            lines.push_back(b);
+            std::vector<int32_t>& to = which == 2 ? lines : others;
+            to.push_back(a);
+            to.push_back(b);
         };
         for (int ch = 0; ch + 1 < CHANNELS; ++ch) for (int col = 0; col < cols; ++col) {
             const int under = col + t.ahead[ch] - t.ahead[ch + 1];
@@ -379,6 +382,8 @@ struct Picture {
                 line(2, ch, col + 1, b, d); line(1, ch + 1, under, c, d); line(4, ch, col, b, c);
             }
         }
+        down = lines.size() / 2;
+        lines.insert(lines.end(), others.begin(), others.end());
     }
 
 private:

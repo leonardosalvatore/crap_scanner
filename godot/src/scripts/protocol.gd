@@ -169,7 +169,8 @@ static func turn_of(b: PackedByteArray) -> Dictionary:
 	var n := b.decode_u32(0)
 	var corners := b.decode_u32(4)
 	var ends := b.decode_u32(8)
-	if b.size() != 20 + n * 125 + (corners + ends) * 4:
+	var whole := 20 + n * 125 + (corners + ends) * 4
+	if b.size() != whole and b.size() != whole + 4:
 		return {"type": 0}
 	var at := [20]
 	var next := func(bytes: int) -> PackedByteArray:
@@ -189,6 +190,8 @@ static func turn_of(b: PackedByteArray) -> Dictionary:
 		"triangles": next.call(corners * 4).to_int32_array(),
 		"lines": next.call(ends * 4).to_int32_array(),
 		"refl": next.call(n),
+		# How many of the lines go straight down, which come first. Older recordings do not say.
+		"down": mini(b.decode_u32(whole), ends / 2) if b.size() > whole else ends / 2,
 	}
 
 

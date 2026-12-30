@@ -427,6 +427,7 @@ to be merged: raise it for fewer, larger triangles. It is tested against a simul
 cd godot
 ./godot --headless --path src -s tests/test_surface.gd
 ./godot --headless --path src -s tests/test_colour.gd
+./godot --headless --path src -s tests/test_voxels.gd
 ./godot --headless --path src -s tests/test_aim.gd
 ./godot --headless --path src -s tests/test_range.gd
 ./godot --headless --path src -s tests/test_camera.gd

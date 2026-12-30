@@ -249,6 +249,7 @@ void send_turn(const Picture& t) {
     add(std::vector<float>{t.nearest, t.furthest});
     add(t.pos); add(t.nrm); add(t.range); add(t.uv); add(t.uv2); add(t.instances);
     add(t.triangles); add(t.lines); add(t.refl);
+    add(std::vector<uint32_t>{(uint32_t)t.down});
     const size_t parts = (b.size() + TURN_PART - 1) / TURN_PART;
     for (size_t i = 0; i < parts; ++i) {
         Frame f(TURN);

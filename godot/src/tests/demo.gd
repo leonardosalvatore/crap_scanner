@@ -20,6 +20,11 @@ func _run() -> void:
 	if OS.get_cmdline_user_args().has("sr18"):
 		await _run_sr18(m)
 		return
+	await play(self, m)
+
+
+# Scans the hall over and over, into a viewer that is already open. The Android app starts here too.
+static func play(tree: SceneTree, m: Node) -> void:
 	m.get_node("%Aim").fan_upright = true  # as the simulated one is
 	var sim = load("res://tests/sim.gd").new()
 	sim.room = ROOM
@@ -27,21 +32,21 @@ func _run() -> void:
 	sim.max_range = m.get_node("%Aim").reach  # red beams are the ones that got no answer
 	m.cloud.configure(sim.VOXEL_MM, sim.NEAR_MM, sim.LEVELS)
 	# Working out the scan takes a while, so do it aside and keep the window responsive.
-	root.title = "Simulated scan (preparing...)"
+	tree.root.title = "Simulated scan (preparing...)"
 	var t := Time.get_ticks_msec()
 	var worker := Thread.new()
 	worker.start(sim.scan.bind(1800, -PI, PI, 1.0 / 300))
 	while worker.is_alive():
-		await process_frame
+		await tree.process_frame
 	worker.wait_to_finish()
-	root.title = "Simulated scan"
+	tree.root.title = "Simulated scan"
 	print("scan prepared in %.1f s" % ((Time.get_ticks_msec() - t) / 1000.0))
 	var n: int = sim.pos.size()
 	while true:
 		var at := 0
 		var started := Time.get_ticks_msec()
 		while at < n:
-			await process_frame
+			await tree.process_frame
 			var scan := int(sim.aims.size() * (Time.get_ticks_msec() - started) / (SECONDS * 1000))
 			var due := n
 			if scan < sim.aims.size():
@@ -53,7 +58,7 @@ func _run() -> void:
 				at += c
 		print("scan complete: %d points" % m.cloud.count)
 		while m.cloud.count > 0:
-			await process_frame
+			await tree.process_frame
 
 
 func _run_sr18(m: Node) -> void:

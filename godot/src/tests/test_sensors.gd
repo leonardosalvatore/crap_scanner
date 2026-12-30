@@ -68,6 +68,7 @@ func _fill_maths(cloud) -> void:
 	var pts: Image = cloud._fill_mat.get_shader_parameter("points").get_image()
 	var lines: PackedInt32Array = cloud._turn["lines"]
 	var wrong := 0
+	var late := 0
 	var down: Array[Array] = []
 	for i in lines.size() / 2:
 		var p: Array[Vector3] = []
@@ -82,8 +83,10 @@ func _fill_maths(cloud) -> void:
 			wrong += int(not p[-1].is_equal_approx(cloud.point(at)))
 		var turned := absf(Vector2(p[0].x, p[0].z).angle_to(Vector2(p[1].x, p[1].z)))
 		if turned < 0.55 * size[0] / Vector2(p[0].x, p[0].z).length():
+			late += int(i >= cloud._turn["down"])
 			down.append([p[0], p[1], size[0], size[1]])
 	check(wrong == 0, "the shader gets the right points")
+	check(late == 0, "and every line that goes down, as those come first")
 	check(down.size() > 0.3 * lines.size() / 2 and down.size() < 0.37 * lines.size() / 2, "a third of the lines go down: %d" % down.size())
 	var made := []
 	for grow: float in [0.5, 1.0, 2.0, 5.0]:
@@ -126,6 +129,11 @@ func _fill_maths(cloud) -> void:
 
 # The simulated SR18 through the real helper
 func _whole_turns() -> void:
+	var bare := PackedByteArray()  # no points, three lines
+	bare.resize(20 + 3 * 8)
+	bare.encode_u32(8, 6)
+	check(NovaProtocol.turn_of(bare)["down"] == 3, "a turn recorded before lines were sorted uses them all")
+	check(NovaProtocol.turn_of(bare + PackedByteArray([1, 0, 0, 0]))["down"] == 1, "and a new one those that go down")
 	m.select_sensor(Sensors.SR18)
 	m.get_node("%RangeList").item_selected.emit(4)
 	var file: String = await load("res://tests/demo.gd").write_ranges(self)
@@ -153,7 +161,7 @@ func _whole_turns() -> void:
 		check((shown == 0 and node != null and node.mesh != null) if mode == 2 else shown == cloud.count,
 			["dots", "voxels", "and the surface are live"][mode])
 	m._on_render_selected(1)
-	check(cloud._fill.visible and cloud._fill.multimesh.visible_instance_count == cloud._turn["lines"].size() / 2,
+	check(cloud._fill.visible and cloud._fill.multimesh.visible_instance_count == cloud._turn["down"],
 		"voxels fill the gaps between the rows: %d lines" % cloud._fill.multimesh.visible_instance_count)
 	_fill_maths(cloud)
 	m._on_render_selected(0)
@@ -191,7 +199,7 @@ func _whole_turns() -> void:
 	m._disconnect()
 	check(cloud.count > 0, "disconnecting leaves the last turn")
 	m.select_sensor(Sensors.NOVA20)
-	check(cloud.count == 0 and cloud.turns == 0 and cloud._pos.size() == cloud.MAX_POINTS, "which the NOVA 20 clears away")
+	check(cloud.count == 0 and cloud.turns == 0 and cloud._pos.size() == cloud.room, "which the NOVA 20 clears away")
 
 
 func _run() -> void:

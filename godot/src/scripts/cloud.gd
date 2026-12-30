@@ -8,6 +8,7 @@
 extends MultiMeshInstance3D
 
 const MAX_POINTS := 400000
+const MAX_POINTS_ANDROID := 200000  # 400,000 voxels crashed the graphics driver of a Pixel 6a
 
 enum Render { DOTS, VOXELS, SURFACE }
 enum Colour { HEIGHT, DISTANCE, SURFACE, REFLECTIVITY, COVERAGE, NONE }  # as in palette.gdshaderinc
@@ -25,6 +26,7 @@ const PASS_POINTS := 4  # a patch two voxels wide holds about this many after on
 
 var render_mode := Render.SURFACE
 var colour_mode := Colour.HEIGHT
+var room := MAX_POINTS_ANDROID if OS.has_feature("android") else MAX_POINTS  # for points
 var count := 0
 var turns := 0  # whole turns shown since the last clear, each in place of the one before. See show_turn
 var dropped := 0  # points the scanner deleted before it managed to send them
@@ -58,7 +60,7 @@ var _surfaced := 0  # points handed to the surface so far. Hidden or not: the be
 
 
 func _ready() -> void:
-	_mm = _new_multimesh(MAX_POINTS)
+	_mm = _new_multimesh(room)
 	_turn_mm = _new_multimesh(0)
 	multimesh = _mm
 	_make_room()
@@ -76,9 +78,33 @@ func _ready() -> void:
 	_apply_render_mode()
 
 
+# The three sides of a unit cube that cube.gdshaderinc turns to the camera.
+static func cube() -> Array:
+	var box := BoxMesh.new().get_mesh_arrays()
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var index := PackedInt32Array()
+	var to := {}
+	for i: int in box[Mesh.ARRAY_INDEX]:
+		var n: Vector3 = box[Mesh.ARRAY_NORMAL][i].round()  # which the engine keeps a little off
+		if n.x + n.y + n.z < 0.0:
+			continue
+		if not to.has(i):
+			to[i] = vertices.size()
+			vertices.append(box[Mesh.ARRAY_VERTEX][i])
+			normals.append(n)
+		index.append(to[i])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = index
+	return arrays
+
+
 # FILL_STEPS cubes in one mesh, each with its number in UV2.
 static func _stack() -> ArrayMesh:
-	var box := BoxMesh.new().get_mesh_arrays()
+	var box := cube()
 	var corners: PackedVector3Array = box[Mesh.ARRAY_VERTEX]
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
@@ -102,12 +128,12 @@ static func _stack() -> ArrayMesh:
 	return mesh
 
 
-static func _new_multimesh(room: int) -> MultiMesh:
+static func _new_multimesh(size: int) -> MultiMesh:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
 	mm.use_custom_data = true
-	mm.instance_count = room
+	mm.instance_count = size
 	mm.visible_instance_count = 0
 	# A fixed, generous bound: recomputing it from 400k instances every frame would cost more
 	# than drawing them.
@@ -116,10 +142,10 @@ static func _new_multimesh(room: int) -> MultiMesh:
 
 
 func _make_room() -> void:
-	_pos.resize(MAX_POINTS)
-	_nrm.resize(MAX_POINTS)
-	_range.resize(MAX_POINTS)
-	_refl.resize(MAX_POINTS)
+	_pos.resize(room)
+	_nrm.resize(room)
+	_range.resize(room)
+	_refl.resize(room)
 
 
 func configure(voxel_mm: int, near_mm := 0, levels := 1) -> void:
@@ -155,7 +181,7 @@ func clear() -> void:
 
 
 func is_full() -> bool:
-	return count >= MAX_POINTS
+	return count >= room
 
 
 # One POINTS frame. sensor_pos is where the LiDAR was, in Godot metres, used for the distance
@@ -163,7 +189,7 @@ func is_full() -> bool:
 # work per frame here, so each point keeps the range it was captured at.
 func add_points(data: PackedByteArray, n: int, sensor_pos: Vector3, unit_mm := 1) -> void:
 	for i in n:
-		if count >= MAX_POINTS:
+		if count >= room:
 			break
 		var at := i * NovaProtocol.POINT_SIZE
 		var p := NovaProtocol.to_godot(
@@ -247,7 +273,7 @@ func _show_fill() -> void:
 	if not _fill.visible:
 		return
 	var lines: PackedInt32Array = _turn["lines"]
-	var n := lines.size() / 2
+	var n: int = _turn["down"]  # the others get no cubes
 	_fill_mat.set_shader_parameter("points", _texture(_turn["instances"].to_byte_array(),
 		FILL_POINTS * FLOATS / 4, 16, Image.FORMAT_RGBAF))
 	_fill_mat.set_shader_parameter("ends", _texture(lines.to_byte_array(), FILL_ENDS, 4, Image.FORMAT_RGBA8))
@@ -471,8 +497,8 @@ func _apply_render_mode() -> void:
 		_turn_mm.mesh = _mm.mesh
 		material_override = _dots_mat
 	elif render_mode == Render.VOXELS:
-		var box := BoxMesh.new()
-		box.size = Vector3.ONE
+		var box := ArrayMesh.new()
+		box.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, cube())
 		_mm.mesh = box
 		_turn_mm.mesh = box
 		material_override = _voxels_mat

@@ -8,6 +8,7 @@ shader_type spatial;
 render_mode diffuse_burley, skip_vertex_transform;
 
 #include "colour.gdshaderinc"
+#include "cube.gdshaderinc"
 
 uniform sampler2D points : filter_nearest, repeat_disable;  // the MultiMesh buffer, 5 texels per point
 uniform sampler2D ends : filter_nearest, repeat_disable;  // pairs of indices into it, a texel each
@@ -73,6 +74,7 @@ void vertex() {
 		// Facing the scanner, as the measured ones do
 		vec2 out_ = at.xz / max(length(at.xz), 0.001);
 		mat3 turn = mat3(vec3(-out_.y, 0.0, out_.x), vec3(0.0, 1.0, 0.0), vec3(-out_.x, 0.0, -out_.y));
+		face_camera((CAMERA_POSITION_WORLD - at) * turn, VERTEX, NORMAL);
 		VERTEX = (VIEW_MATRIX * vec4(at + turn * (VERTEX * size), 1.0)).xyz;
 		NORMAL = normalize(mat3(VIEW_MATRIX) * (turn * NORMAL));
 		POSITION = PROJECTION_MATRIX * vec4(VERTEX, 1.0);
